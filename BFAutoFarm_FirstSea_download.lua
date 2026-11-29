@@ -1,5 +1,5 @@
 --[[
-    TINE HUB - BLOX FRUITS AUTO LEVEL (SEA 1, SEA 2 & SEA 3: LV 1-2800) [V6 FIXED]
+    TINE HUB - BLOX FRUITS AUTO LEVEL (SEA 1, SEA 2 & SEA 3: LV 1-2800) [V7 FISHMAN WHIRLPOOL & AUTO-RESPAWN FIX]
     Single File | Multi-PlaceId + Map Sea Detection | Weapon Switcher (Melee / Sword)
     Auto Stats Switcher (Melee / Sword / OFF) | Cached FastAttack | Heartbeat BringMob
     Fast FSM | Auto Sea 2 Quest | Auto Sea 3 Quest | Full Sea 1/2/3 DB | Redeem All Codes
@@ -72,6 +72,22 @@ local Config = {
 
     StartMinimized = false,
     ToggleKey = Enum.KeyCode.RightShift,
+
+    -- Sea 1 Portal & Underwater City (Fishman Island Lv 375-449) Config
+    -- [VERIFY IN-GAME if First Sea map reworked]
+    Sea1Portals = {
+        WhirlpoolHoverCF   = CFrame.new(3864.6884765625, 18.0, -1926.214111328125),
+        WhirlpoolCenterCF  = CFrame.new(3864.6884765625, 5.5, -1926.214111328125),
+        WhirlpoolDiveCF    = CFrame.new(3864.6884765625, -2.5, -1926.214111328125),
+        FishmanEntranceVec = Vector3.new(61163.8515625, 11.6796875, 1819.7841796875),
+        FishmanExitVec     = Vector3.new(3864.6884765625, 6.7370100021362305, -1926.214111328125),
+        FishmanExitCF      = CFrame.new(61163.8515625, 11.6796875, 1819.7841796875),
+        FishmanXThreshold  = 40000, -- X > 40000 berarti avatar berada di dalam Underwater City
+        AutoRespawnOnExit  = true,  -- Otomatis respawn ke permukaan saat Lv 450+ keluar dari pulau bawah air
+        SkyUpperInVec      = Vector3.new(-7894.61767578125, 5547.1416015625, -380.29119873046875),
+        SkyUpperOutVec     = Vector3.new(-4607.82275390625, 872.54248046875, -1667.556884765625),
+        SkyFromCF          = CFrame.new(-4607.82275390625, 872.54248046875, -1667.556884765625),
+    },
 
     -- Sea 2 Unlock Quest Coordinates (Sea 1, Lv 700+) [VERIFY IN-GAME if First Sea reworked]
     Sea2Unlock = {
@@ -225,6 +241,7 @@ local NextHakiAt = 0
 local NextStatAt = 0
 local NextSimRadiusAt = 0
 local LastAttackAt = 0
+local LastFishmanRespawnAt = 0
 
 local ActiveTween = nil
 local StabilizerBV = nil
@@ -878,14 +895,14 @@ end
 -- Stage Format:
 -- {MinLv, MaxLv, MobName, QuestName, QuestLv, QuestNPCCF, FallbackMobCF, EntranceFrom, EntranceTo, ExpectedCount, QuestNPCName}
 
-local FISHMAN_FROM = CFrame.new(3865, 7, -1926)
-local FISHMAN_TO   = Vector3.new(61164, 12, 1820)
+local FISHMAN_FROM = Config.Sea1Portals.WhirlpoolHoverCF
+local FISHMAN_TO   = Config.Sea1Portals.FishmanEntranceVec
 
-local SKY_FROM     = CFrame.new(-4608, 873, -1668)
-local SKY_TO       = Vector3.new(-7895, 5547, -380)
+local SKY_FROM     = Config.Sea1Portals.SkyFromCF
+local SKY_TO       = Config.Sea1Portals.SkyUpperInVec
 
-local SKY2_FROM    = CFrame.new(-7895, 5547, -380)
-local SKY2_TO      = Vector3.new(-7895, 5547, -380)
+local SKY2_FROM    = CFrame.new(Config.Sea1Portals.SkyUpperInVec)
+local SKY2_TO      = Config.Sea1Portals.SkyUpperInVec
 
 local Sea1Stages = {
     {1, 9, "Bandit", "BanditQuest1", 1,
@@ -2063,6 +2080,8 @@ local function FightSingleTarget(targetName, waitCF, allowBring, statusPrefix, c
     return true
 end
 
+local ExitFishmanToSurface -- forward declaration
+
 -- ================= AUTO QUEST SEA 2 ENGINE (SEA 1 -> LEVEL 700+) =================
 
 local function GetCachedSea2Progress()
@@ -2091,6 +2110,11 @@ local function RunAutoSea2Step(char, hum, root)
     BringAnchorPos = nil
     BringTargetName = nil
     TargetLabel.Text = "Target: Sea 2 Quest"
+
+    if root.Position.X > Config.Sea1Portals.FishmanXThreshold then
+        ExitFishmanToSurface()
+        return
+    end
 
     local prog, okDress, dressFlag = GetCachedSea2Progress()
     local talkedDetective = prog and prog.TalkedDetective == true
@@ -2474,11 +2498,260 @@ end
 
 -- ================= ISLAND ENTRANCE & TRAVEL (SEA 1, 2, 3) =================
 
+-- Cari part trigger pusaran air (Whirlpool) atau portal di dekat posisi target
+local function FindNearbyPortalPart(centerPos, maxDist)
+    local bestPart = nil
+    local bestDist = maxDist or 120
+    local map = workspace:FindFirstChild("Map")
+    if not map then return nil end
+
+    -- Cek lokasi khusus TeleportSpawn / Whirlpool dulu
+    local candidates = {}
+    local tpSpawn = map:FindFirstChild("TeleportSpawn")
+    if tpSpawn then table.insert(candidates, tpSpawn) end
+    local whirl = map:FindFirstChild("Whirlpool")
+    if whirl then table.insert(candidates, whirl) end
+    local fishmanMap = map:FindFirstChild("Fishman") or map:FindFirstChild("Underwater City")
+    if fishmanMap then table.insert(candidates, fishmanMap) end
+
+    local function ScanContainer(container)
+        for _, desc in ipairs(container:GetDescendants()) do
+            if desc:IsA("BasePart") then
+                local hasTouch = desc:FindFirstChildOfClass("TouchTransmitter") ~= nil
+                local nLow = string.lower(desc.Name)
+                if hasTouch or string.find(nLow, "entrance", 1, true) or string.find(nLow, "whirlpool", 1, true) or string.find(nLow, "portal", 1, true) then
+                    local d = (desc.Position - centerPos).Magnitude
+                    if d < bestDist then
+                        bestDist = d
+                        bestPart = desc
+                    end
+                end
+            end
+        end
+    end
+
+    for _, c in ipairs(candidates) do
+        ScanContainer(c)
+    end
+
+    if not bestPart then
+        ScanContainer(map)
+    end
+
+    return bestPart
+end
+
+-- Sea 1 Lv 375-449: Otomatis terbang ke pusaran air (Whirlpool) & masuk ke Underwater City
+local function EnterFishmanWhirlpool()
+    local _, _, root = GetCharacter()
+    if not root then return false end
+
+    local threshold = Config.Sea1Portals.FishmanXThreshold
+    if root.Position.X > threshold then
+        return true
+    end
+
+    -- 1. Coba fast path requestEntrance dengan vector presisi penuh
+    SetStatus("Fishman: Requesting Underwater entrance...")
+    pcall(function()
+        CommF:InvokeServer("requestEntrance", Config.Sea1Portals.FishmanEntranceVec)
+    end)
+    task.wait(0.45)
+
+    local _, _, afterFast = GetCharacter()
+    if afterFast and afterFast.Position.X > threshold then
+        return true
+    end
+
+    -- 2. Terbang ke atas pusaran air (hover Y=18 agar aman dari damage air saat perjalanan)
+    SetStatus("Fishman: Moving to Whirlpool (Pusaran Air)...")
+    if not MoveTo(Config.Sea1Portals.WhirlpoolHoverCF, function()
+        local _, _, r = GetCharacter()
+        return not Running or not Alive or (r and r.Position.X > threshold)
+    end) then
+        local _, _, chk = GetCharacter()
+        return chk ~= nil and chk.Position.X > threshold
+    end
+
+    local char, hum, curRoot = GetCharacter()
+    if not curRoot then return false end
+    if curRoot.Position.X > threshold then
+        return true
+    end
+
+    -- 3. Di lokasi pusaran air: coba requestEntrance + firetouchinterest + selam fisik ke pusat pusaran
+    SetStatus("Fishman: Entering Whirlpool...")
+    pcall(function()
+        CommF:InvokeServer("requestEntrance", Config.Sea1Portals.FishmanEntranceVec)
+    end)
+
+    local portalPart = FindNearbyPortalPart(Config.Sea1Portals.WhirlpoolCenterCF.Position, 140)
+    if portalPart then
+        TouchPartReliable(curRoot, portalPart)
+    end
+    task.wait(0.35)
+
+    _, _, curRoot = GetCharacter()
+    if curRoot and curRoot.Position.X > threshold then
+        return true
+    end
+
+    -- 4. Selam langsung ke tengah pusaran air (matikan BodyVelocity sebentar supaya server Touch terpicu)
+    if curRoot then
+        SetStatus("Fishman: Diving into Whirlpool...")
+        CancelMove()
+        DisableStabilizer()
+        pcall(function()
+            curRoot.CanTouch = true
+            curRoot.CFrame = Config.Sea1Portals.WhirlpoolCenterCF
+            curRoot.AssemblyLinearVelocity = Vector3.new(0, -35, 0)
+        end)
+
+        local diveDeadline = os.clock() + 1.6
+        while Alive and Running and os.clock() < diveDeadline do
+            local _, _, rNow = GetCharacter()
+            if not rNow then break end
+            if rNow.Position.X > threshold then
+                EnableStabilizer(rNow)
+                return true
+            end
+
+            -- Arahkan tepat ke pusat pusaran air dan ulangi trigger
+            pcall(function()
+                rNow.CFrame = Config.Sea1Portals.WhirlpoolDiveCF
+                rNow.AssemblyLinearVelocity = Vector3.new(0, -25, 0)
+            end)
+            if portalPart and portalPart.Parent then
+                TouchPartReliable(rNow, portalPart)
+            end
+            pcall(function()
+                CommF:InvokeServer("requestEntrance", Config.Sea1Portals.FishmanEntranceVec)
+            end)
+            task.wait(0.25)
+        end
+    end
+
+    local _, _, finalRoot = GetCharacter()
+    if finalRoot then
+        EnableStabilizer(finalRoot)
+        return finalRoot.Position.X > threshold
+    end
+    return false
+end
+
+-- Sea 1 Lv 450+: Otomatis respawn kembali ke permukaan (atas) dari Pulau Bawah Air
+-- Dilengkapi fallback portal keluar jika Home Point sempat terset di dalam Underwater City
+ExitFishmanToSurface = function()
+    local char, hum, root = GetCharacter()
+    if not root then return false end
+
+    local threshold = Config.Sea1Portals.FishmanXThreshold
+    if root.Position.X <= threshold then
+        return true
+    end
+
+    CurrentMob = nil
+    BringAnchorPos = nil
+    BringTargetName = nil
+    CancelMove()
+    DisableStabilizer()
+
+    -- Prioritas 1 (sesuai permintaan): Otomatis Respawn ke atas (permukaan) dengan proteksi anti-loop 15 detik
+    if Config.Sea1Portals.AutoRespawnOnExit and (os.clock() - LastFishmanRespawnAt > 15) then
+        LastFishmanRespawnAt = os.clock()
+        SetStatus("Lv 450+: Respawning back to surface...")
+
+        local oldChar = char
+        pcall(function()
+            if hum and hum.Health > 0 then
+                hum.Health = 0
+            elseif oldChar then
+                oldChar:BreakJoints()
+            end
+        end)
+
+        -- Tunggu sampai karakter baru selesai respawn (maksimal 10 detik)
+        local spawnDeadline = os.clock() + 10.0
+        while Alive and Running and os.clock() < spawnDeadline do
+            local newChar, newHum, newRoot = GetCharacter()
+            if newChar and newChar ~= oldChar and newRoot and newHum and newHum.Health > 0 then
+                task.wait(0.4)
+                if newRoot.Position.X <= threshold then
+                    SetStatus("Back on surface! Continuing quest...")
+                    return true
+                else
+                    -- Home Point ternyata di dalam Underwater City -> lanjut ke fallback portal keluar!
+                    SetStatus("Home Point underwater, using exit portal...")
+                    break
+                end
+            end
+            task.wait(0.15)
+        end
+    end
+
+    -- Fallback: Keluar lewat portal Underwater City -> Pusaran Air di permukaan
+    local _, _, curRoot = GetCharacter()
+    if not curRoot then return false end
+    if curRoot.Position.X <= threshold then
+        return true
+    end
+
+    SetStatus("Exiting Underwater City via portal...")
+    pcall(function()
+        CommF:InvokeServer("requestEntrance", Config.Sea1Portals.FishmanExitVec)
+    end)
+    task.wait(0.5)
+
+    _, _, curRoot = GetCharacter()
+    if curRoot and curRoot.Position.X <= threshold then
+        return true
+    end
+
+    if MoveTo(Config.Sea1Portals.FishmanExitCF) then
+        local _, _, exitRoot = GetCharacter()
+        if exitRoot then
+            local exitPart = FindNearbyPortalPart(Config.Sea1Portals.FishmanExitCF.Position, 120)
+            if exitPart then
+                TouchPartReliable(exitRoot, exitPart)
+            end
+            pcall(function()
+                CommF:InvokeServer("requestEntrance", Config.Sea1Portals.FishmanExitVec)
+            end)
+            task.wait(0.6)
+        end
+    end
+
+    local _, _, finalRoot = GetCharacter()
+    return finalRoot ~= nil and finalRoot.Position.X <= threshold
+end
+
 local function EnsureIsland(stage)
     if not CommF then return false end
     local _, _, root = GetCharacter()
     if not root then return false end
 
+    -- Sea 1: Keluar otomatis (Respawn ke atas) jika berada di Underwater City (X > 40000) tapi quest di permukaan (Lv 450+)
+    if CurrentSea == 1 and root.Position.X > Config.Sea1Portals.FishmanXThreshold and stage[6].Position.X < Config.Sea1Portals.FishmanXThreshold then
+        return ExitFishmanToSurface()
+    end
+
+    -- Sea 1: Masuk otomatis lewat Pusaran Air jika quest berada di Underwater City (Lv 375-449)
+    if CurrentSea == 1 and stage[6].Position.X > Config.Sea1Portals.FishmanXThreshold then
+        return EnterFishmanWhirlpool()
+    end
+
+    -- Sea 1: Keluar cepat dari Upper Skylands (Y > 4000) saat pindah ke Fountain City (Lv 625+)
+    if CurrentSea == 1 and root.Position.Y > 4000 and stage[6].Position.Y < 2000 then
+        SetStatus("Exiting Upper Skylands...")
+        pcall(function()
+            CommF:InvokeServer("requestEntrance", Config.Sea1Portals.SkyUpperOutVec)
+        end)
+        task.wait(0.45)
+        _, _, root = GetCharacter()
+        if not root then return false end
+    end
+
+    -- Sea 2: Keluar otomatis dari Cursed Ship (Z > 20000)
     if CurrentSea == 2 and root.Position.Z > 20000 and stage[6].Position.Z < 20000 then
         SetStatus("Exiting Cursed Ship...")
         pcall(function()
@@ -2489,6 +2762,7 @@ local function EnsureIsland(stage)
         return rOut ~= nil and rOut.Position.Z < 20000
     end
 
+    -- Sea 3: Keluar otomatis dari Submerged Island (Y < -1000)
     if CurrentSea == 3 and root.Position.Y < -1000 and stage[6].Position.Y > -500 then
         SetStatus("Exiting Submerged Island (Portal Castle)...")
         pcall(function()
@@ -2499,6 +2773,7 @@ local function EnsureIsland(stage)
         if not root then return false end
     end
 
+    -- Sea 3: Shortcut portal jarak jauh (> 4500 studs)
     if CurrentSea == 3 and not stage[8] and (root.Position - stage[6].Position).Magnitude > 4500 then
         local portals = {
             Config.Sea3Portals.CastleOnSea,
@@ -2861,6 +3136,15 @@ local function Step()
     end
 
     if QuestState == "FARMING" then
+        -- Khusus Pulau Bawah Air (FishmanQuest): begitu menyentuh Level 450, langsung keluar & respawn ke atas
+        if CurrentSea == 1 and LockedStage and LockedStage[4] == "FishmanQuest" and level >= 450 then
+            pcall(function()
+                CommF:InvokeServer("AbandonQuest")
+            end)
+            ResetQuestFSM()
+            return
+        end
+
         if questVisible then
             UIWasConfirmedVisible = true
             QuestCurrentCount = math.max(curKills or 0, LocalKillCount)
@@ -3246,4 +3530,4 @@ task.spawn(function()
     end
 end)
 
-print(string.format("[TineHub] Auto Farm v6 loaded (Sea %d | PlaceId %d | Weapon %s)", CurrentSea, game.PlaceId, Config.WeaponType))
+print(string.format("[TineHub] Auto Farm v7 loaded (Sea %d | PlaceId %d | Weapon %s)", CurrentSea, game.PlaceId, Config.WeaponType))
