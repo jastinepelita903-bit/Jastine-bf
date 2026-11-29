@@ -1,8 +1,8 @@
 --[[
-    TINE HUB - BLOX FRUITS AUTO LEVEL (SEA 1, SEA 2 & SEA 3: LV 1-2800) [V5 AUDITED]
-    Single File | Deep Audited | Cached FastAttack | Heartbeat BringMob | Fast FSM
-    Auto Sea 2 Quest (Ice Admiral) | Auto Sea 3 Quest (Bartilo + Don Swan + Rip Indra)
-    Full Sea 1/2/3 Quest Database | Redeem All Codes | Collapsible UI
+    TINE HUB - BLOX FRUITS AUTO LEVEL (SEA 1, SEA 2 & SEA 3: LV 1-2800) [V6 FIXED]
+    Single File | Multi-PlaceId + Map Sea Detection | Weapon Switcher (Melee / Sword)
+    Auto Stats Switcher (Melee / Sword / OFF) | Cached FastAttack | Heartbeat BringMob
+    Fast FSM | Auto Sea 2 Quest | Auto Sea 3 Quest | Full Sea 1/2/3 DB | Redeem All Codes
 
     BUILD / COORDINATE NOTE:
     Koordinat CFrame di Config & tabel Stages bersifat update-dependent (terutama jika ada map rework).
@@ -27,11 +27,13 @@ local LP = Players.LocalPlayer
 -- ================= CONFIGURATION =================
 
 local Config = {
+    -- Mendukung PlaceId lama & PlaceId baru Blox Fruits
     PlaceIds = {
-        Sea1 = 2753915549,
-        Sea2 = 4442272183,
-        Sea3 = 7449423635,
+        Sea1 = { 2753915549, 85211729168715 },
+        Sea2 = { 4442272183, 79091703265657 },
+        Sea3 = { 7449423635, 100117331123089 },
     },
+    UniverseId = 994732206,
 
     MaxLevel = {
         Sea1 = 700,
@@ -40,13 +42,13 @@ local Config = {
     },
 
     Team = "Pirates",
-    WeaponType = "Melee",
-    AutoStatsTarget = "Melee", -- Strictly Melee Only
+    WeaponType = "Melee",      -- "Melee" atau "Sword" (bisa diganti live lewat tombol UI)
+    AutoStatsMode = "Melee",   -- "Melee", "Sword", atau "OFF" (bisa diganti live lewat tombol UI)
     MaxStatLevel = 2800,       -- Ubah ke 3000 jika mengejar cap Island Secrets
 
     TweenSpeed = 340,          -- Turunkan ke 300 jika rubberband
 
-    HoverHeight = 16,          -- Sweet spot hitbox Melee + aman
+    HoverHeight = 16,          -- Sweet spot hitbox Melee/Sword + aman
     HoverMin = 5,
     HoverMax = 40,
     HoverStep = 5,
@@ -56,17 +58,16 @@ local Config = {
     FastAttack = true,
     BringMob = true,
     AutoHaki = true,
-    AutoStatsMelee = true,
     AutoNextSea = true,        -- Sea 1 Lv 700+ -> Auto Sea 2 | Sea 2 Lv 1500+ -> Auto Sea 3
 
     AttackInterval = 0.04,
     HakiInterval = 8.0,
     StatInterval = 1.0,
     SimRadiusInterval = 1.0,
-    QuestProgressPollTTL = 1.5, -- Cache polling remote Sea 2/3 agar loop combat tidak lag
+    QuestProgressPollTTL = 1.5,
 
     QuestSettleDelay = 0.08,
-    QuestVerifyWindow = 0.45,
+    QuestVerifyWindow = 0.65,
     QuestCompleteDelay = 0.12,
 
     StartMinimized = false,
@@ -94,7 +95,6 @@ local Config = {
         KingRedHeadCF    = CFrame.new(-1926.322, 11.830, 1738.309),
         MrCaptainCF      = CFrame.new(-2075, 38, -508),
         RipIndraWaitCF   = CFrame.new(-1926.322, 30.0, 1738.309),
-        -- Urutan simbol Colosseum Bartilo (kode di tembok Mansion Don Swan) [VERIFY IN-GAME]
         ColosseumPlateOrder = { "Y", "Z", "X", "N", "M", "B", "C", "F" },
     },
 
@@ -154,17 +154,51 @@ if env.BFAutoFarmStop then
     pcall(env.BFAutoFarmStop)
 end
 
-local CurrentSea = 0
-if game.PlaceId == Config.PlaceIds.Sea1 then
-    CurrentSea = 1
-elseif game.PlaceId == Config.PlaceIds.Sea2 then
-    CurrentSea = 2
-elseif game.PlaceId == Config.PlaceIds.Sea3 then
-    CurrentSea = 3
+local function TableContains(tbl, val)
+    for _, v in ipairs(tbl) do
+        if v == val then return true end
+    end
+    return false
 end
+
+-- Deteksi Sea otomatis via Multi-PlaceId + Fallback Map/Locations (tahan perubahan PlaceId di masa depan)
+local function DetectCurrentSea()
+    local pid = game.PlaceId
+    if TableContains(Config.PlaceIds.Sea1, pid) then
+        return 1
+    elseif TableContains(Config.PlaceIds.Sea2, pid) then
+        return 2
+    elseif TableContains(Config.PlaceIds.Sea3, pid) then
+        return 3
+    end
+
+    -- Fallback: deteksi lewat _WorldOrigin.Locations atau workspace.Map jika di Blox Fruits Universe
+    local origin = workspace:FindFirstChild("_WorldOrigin")
+    local locs = origin and origin:FindFirstChild("Locations")
+    local map = workspace:FindFirstChild("Map")
+
+    local function HasLoc(name)
+        return (locs and locs:FindFirstChild(name) ~= nil)
+            or (map and map:FindFirstChild(name) ~= nil)
+    end
+
+    if HasLoc("Kingdom of Rose") or HasLoc("Green Zone") or HasLoc("Graveyard") or HasLoc("Dressrosa") then
+        return 2
+    elseif HasLoc("Port Town") or HasLoc("Floating Turtle") or HasLoc("Hydra Island") or HasLoc("Castle on the Sea") then
+        return 3
+    elseif HasLoc("Jungle") or HasLoc("Middle Town") or HasLoc("Pirate Starter") or HasLoc("Marine Starter") then
+        return 1
+    end
+
+    return 0
+end
+
+local CurrentSea = DetectCurrentSea()
 
 local Running = true
 local Alive = true
+local MainLoopStarted = false
+local InitErrorReason = nil
 local IsUIOpen = not Config.StartMinimized
 local IsRedeemingCodes = false
 
@@ -182,6 +216,7 @@ local UIWasConfirmedVisible = false
 local CountedDeadMobs = {}
 
 local QuestVerifyDeadline = 0
+local QuestVerifyRetried = false
 local QuestCompletionStartedAt = 0
 local SpawnPatrolIndex = 1
 local LastSpawnPatrolAt = 0
@@ -232,6 +267,8 @@ local Theme = {
     Green     = Color3.fromRGB(32, 168, 108),
     Red       = Color3.fromRGB(196, 56, 66),
     Purple    = Color3.fromRGB(110, 74, 198),
+    Amber     = Color3.fromRGB(205, 132, 32),
+    Cyan      = Color3.fromRGB(28, 138, 188),
     MutedBtn  = Color3.fromRGB(64, 72, 92),
     Text      = Color3.fromRGB(238, 242, 250),
     SubText   = Color3.fromRGB(148, 165, 192),
@@ -300,7 +337,7 @@ FloatText.Parent = FloatingBtn
 
 local Main = Instance.new("Frame")
 Main.Name = "MainPanel"
-Main.Size = UDim2.new(0, 286, 0, 350)
+Main.Size = UDim2.new(0, 286, 0, 386)
 Main.Position = UDim2.new(0, 14, 0, 116)
 Main.BackgroundColor3 = Theme.Bg
 Main.BackgroundTransparency = 0.06
@@ -362,7 +399,7 @@ local function GetSeaHeaderTitle()
     elseif CurrentSea == 3 then
         return "TINE HUB  |  SEA 3 (1500-2800)"
     end
-    return "TINE HUB  |  UNSUPPORTED"
+    return "TINE HUB  |  DETECTING SEA..."
 end
 
 local Title = Instance.new("TextLabel")
@@ -436,7 +473,7 @@ ProgressBarFill.BorderSizePixel = 0
 ProgressBarFill.Parent = ProgressBarBg
 Instance.new("UICorner", ProgressBarFill).CornerRadius = UDim.new(1, 0)
 
-local StatsLabel  = CreateInfoLabel("Auto Stats: Melee Only", 73, Theme.SubText)
+local StatsLabel  = CreateInfoLabel("Auto Stats: Melee", 73, Theme.SubText)
 local StatusLabel = CreateInfoLabel("Status: Starting...", 91, Color3.fromRGB(165, 220, 255))
 
 -- ---------- Setelan Ketinggian Avatar ----------
@@ -502,11 +539,36 @@ HeightPlusBtn.MouseButton1Click:Connect(function()
     SetHoverHeight(Config.HoverHeight + Config.HoverStep)
 end)
 
--- ---------- Baris Fitur 1 (Fast Attack & Bring Mob) ----------
+-- ---------- Baris Fitur 1 (Weapon: Melee/Sword & Auto Stats: Melee/Sword/OFF) ----------
+
+local WeaponBtn = Instance.new("TextButton")
+WeaponBtn.Size = UDim2.new(0.5, -14, 0, 28)
+WeaponBtn.Position = UDim2.new(0, 10, 0, 208)
+WeaponBtn.BackgroundColor3 = (Config.WeaponType == "Sword") and Theme.Amber or Theme.Cyan
+WeaponBtn.TextColor3 = Color3.new(1, 1, 1)
+WeaponBtn.Font = Enum.Font.GothamBold
+WeaponBtn.TextSize = 11
+WeaponBtn.Text = "Weapon: " .. Config.WeaponType
+WeaponBtn.Parent = Main
+Instance.new("UICorner", WeaponBtn).CornerRadius = UDim.new(0, 7)
+
+local StatsModeBtn = Instance.new("TextButton")
+StatsModeBtn.Size = UDim2.new(0.5, -14, 0, 28)
+StatsModeBtn.Position = UDim2.new(0.5, 4, 0, 208)
+StatsModeBtn.BackgroundColor3 = (Config.AutoStatsMode == "OFF") and Theme.MutedBtn
+    or ((Config.AutoStatsMode == "Sword") and Theme.Amber or Theme.Cyan)
+StatsModeBtn.TextColor3 = Color3.new(1, 1, 1)
+StatsModeBtn.Font = Enum.Font.GothamBold
+StatsModeBtn.TextSize = 11
+StatsModeBtn.Text = "Stats: " .. Config.AutoStatsMode
+StatsModeBtn.Parent = Main
+Instance.new("UICorner", StatsModeBtn).CornerRadius = UDim.new(0, 7)
+
+-- ---------- Baris Fitur 2 (Fast Attack & Bring Mob) ----------
 
 local FastAtkBtn = Instance.new("TextButton")
 FastAtkBtn.Size = UDim2.new(0.5, -14, 0, 28)
-FastAtkBtn.Position = UDim2.new(0, 10, 0, 208)
+FastAtkBtn.Position = UDim2.new(0, 10, 0, 244)
 FastAtkBtn.BackgroundColor3 = Config.FastAttack and Theme.Green or Theme.MutedBtn
 FastAtkBtn.TextColor3 = Color3.new(1, 1, 1)
 FastAtkBtn.Font = Enum.Font.GothamBold
@@ -517,7 +579,7 @@ Instance.new("UICorner", FastAtkBtn).CornerRadius = UDim.new(0, 7)
 
 local BringMobBtn = Instance.new("TextButton")
 BringMobBtn.Size = UDim2.new(0.5, -14, 0, 28)
-BringMobBtn.Position = UDim2.new(0.5, 4, 0, 208)
+BringMobBtn.Position = UDim2.new(0.5, 4, 0, 244)
 BringMobBtn.BackgroundColor3 = Config.BringMob and Theme.Green or Theme.MutedBtn
 BringMobBtn.TextColor3 = Color3.new(1, 1, 1)
 BringMobBtn.Font = Enum.Font.GothamBold
@@ -526,7 +588,7 @@ BringMobBtn.Text = Config.BringMob and "Bring Mob: ON" or "Bring Mob: OFF"
 BringMobBtn.Parent = Main
 Instance.new("UICorner", BringMobBtn).CornerRadius = UDim.new(0, 7)
 
--- ---------- Baris Fitur 2 (Auto Next Sea & Redeem All Codes) ----------
+-- ---------- Baris Fitur 3 (Auto Next Sea & Redeem All Codes) ----------
 
 local function GetNextSeaBtnText()
     local stateStr = Config.AutoNextSea and "ON" or "OFF"
@@ -540,7 +602,7 @@ end
 
 local AutoNextSeaBtn = Instance.new("TextButton")
 AutoNextSeaBtn.Size = UDim2.new(0.5, -14, 0, 28)
-AutoNextSeaBtn.Position = UDim2.new(0, 10, 0, 244)
+AutoNextSeaBtn.Position = UDim2.new(0, 10, 0, 280)
 AutoNextSeaBtn.BackgroundColor3 = Config.AutoNextSea and Theme.Green or Theme.MutedBtn
 AutoNextSeaBtn.TextColor3 = Color3.new(1, 1, 1)
 AutoNextSeaBtn.Font = Enum.Font.GothamBold
@@ -551,7 +613,7 @@ Instance.new("UICorner", AutoNextSeaBtn).CornerRadius = UDim.new(0, 7)
 
 local RedeemBtn = Instance.new("TextButton")
 RedeemBtn.Size = UDim2.new(0.5, -14, 0, 28)
-RedeemBtn.Position = UDim2.new(0.5, 4, 0, 244)
+RedeemBtn.Position = UDim2.new(0.5, 4, 0, 280)
 RedeemBtn.BackgroundColor3 = Theme.Purple
 RedeemBtn.TextColor3 = Color3.new(1, 1, 1)
 RedeemBtn.Font = Enum.Font.GothamBold
@@ -564,7 +626,7 @@ Instance.new("UICorner", RedeemBtn).CornerRadius = UDim.new(0, 7)
 
 local Toggle = Instance.new("TextButton")
 Toggle.Size = UDim2.new(1, -20, 0, 34)
-Toggle.Position = UDim2.new(0, 10, 0, 280)
+Toggle.Position = UDim2.new(0, 10, 0, 316)
 Toggle.BackgroundColor3 = Theme.Green
 Toggle.TextColor3 = Color3.new(1, 1, 1)
 Toggle.Font = Enum.Font.GothamBold
@@ -577,14 +639,14 @@ Instance.new("UICorner", Toggle).CornerRadius = UDim.new(0, 8)
 
 local FooterLabel = Instance.new("TextLabel")
 FooterLabel.Size = UDim2.new(1, -20, 0, 18)
-FooterLabel.Position = UDim2.new(0, 10, 0, 322)
+FooterLabel.Position = UDim2.new(0, 10, 0, 358)
 FooterLabel.BackgroundTransparency = 1
 FooterLabel.TextColor3 = Theme.SubText
 FooterLabel.TextXAlignment = Enum.TextXAlignment.Center
 FooterLabel.Font = Enum.Font.GothamMedium
 FooterLabel.TextSize = 10
 FooterLabel.TextTruncate = Enum.TextTruncate.AtEnd
-FooterLabel.Text = string.format("SEA %d | FSM: IDLE | [RightShift]", CurrentSea)
+FooterLabel.Text = string.format("SEA %d | %s | FSM: IDLE", CurrentSea, Config.WeaponType)
 FooterLabel.Parent = Main
 
 -- ---------- UI Helpers ----------
@@ -592,15 +654,15 @@ FooterLabel.Parent = Main
 local uiAnimTween = nil
 
 local function UpdateStatusDots()
-    local dotColor = Running and Theme.Green or Theme.Red
+    local dotColor = (Running and Alive) and Theme.Green or Theme.Red
     FloatDot.BackgroundColor3 = dotColor
     StatusDot.BackgroundColor3 = dotColor
 end
 
 local function SyncToggleVisuals()
     UpdateStatusDots()
-    Toggle.Text = Running and "STOP AUTO FARM" or "START AUTO FARM"
-    Toggle.BackgroundColor3 = Running and Theme.Green or Theme.Red
+    Toggle.Text = (Running and Alive) and "STOP AUTO FARM" or "START AUTO FARM"
+    Toggle.BackgroundColor3 = (Running and Alive) and Theme.Green or Theme.Red
 end
 
 local function SetUIOpen(open)
@@ -647,12 +709,12 @@ end
 
 local function SetStatus(text)
     StatusLabel.Text = "Status: " .. text
-    FooterLabel.Text = string.format("SEA %d | FSM: %s | [RightShift]", CurrentSea, QuestState)
+    FooterLabel.Text = string.format("SEA %d | %s | FSM: %s", CurrentSea, Config.WeaponType, QuestState)
 end
 
 local function SetProgressText(text)
     ProgressLabel.Text = "Quest: " .. text
-    FooterLabel.Text = string.format("SEA %d | FSM: %s | [RightShift]", CurrentSea, QuestState)
+    FooterLabel.Text = string.format("SEA %d | %s | FSM: %s", CurrentSea, Config.WeaponType, QuestState)
     UpdateProgressBar(QuestCurrentCount, QuestRequiredCount)
 end
 
@@ -1332,34 +1394,40 @@ local function RedeemAllCodes()
     end)
 end
 
--- ================= AUTO STATS (MELEE ONLY) =================
+-- ================= AUTO STATS (MELEE / SWORD / OFF) =================
 
 local function ProcessAutoStats()
-    if not Config.AutoStatsMelee or not CommF then return end
+    if not CommF then return end
+    if Config.AutoStatsMode == "OFF" then
+        StatsLabel.Text = "Auto Stats: OFF"
+        return
+    end
+
     if os.clock() < NextStatAt then return end
     NextStatAt = os.clock() + Config.StatInterval
 
+    local statTarget = Config.AutoStatsMode -- "Melee" atau "Sword"
     local data = LP:FindFirstChild("Data")
     if not data then return end
 
     local pointsObj = data:FindFirstChild("Points")
     local statsFolder = data:FindFirstChild("Stats")
-    local meleeStat = statsFolder and statsFolder:FindFirstChild("Melee")
-    local meleeLevel = meleeStat and meleeStat:FindFirstChild("Level")
+    local targetStat = statsFolder and statsFolder:FindFirstChild(statTarget)
+    local statLevel = targetStat and targetStat:FindFirstChild("Level")
 
     local availablePoints = pointsObj and pointsObj.Value or 0
-    local currentMeleeLv = meleeLevel and meleeLevel.Value or 0
+    local currentStatLv = statLevel and statLevel.Value or 0
 
-    if meleeLevel then
-        StatsLabel.Text = string.format("Melee Stat: Lv %d | Pts: %d", currentMeleeLv, availablePoints)
+    if statLevel then
+        StatsLabel.Text = string.format("%s Stat: Lv %d | Pts: %d", statTarget, currentStatLv, availablePoints)
     else
-        StatsLabel.Text = string.format("Auto Stats: Melee Only (Pts: %d)", availablePoints)
+        StatsLabel.Text = string.format("Auto Stats: %s (Pts: %d)", statTarget, availablePoints)
     end
 
-    if availablePoints > 0 and currentMeleeLv < Config.MaxStatLevel then
+    if availablePoints > 0 and currentStatLv < Config.MaxStatLevel then
         task.spawn(function()
             pcall(function()
-                CommF:InvokeServer("AddPoint", Config.AutoStatsTarget, availablePoints)
+                CommF:InvokeServer("AddPoint", statTarget, availablePoints)
             end)
         end)
     end
@@ -1367,8 +1435,6 @@ end
 
 -- ================= NPC DETECTION & BRING MOB =================
 
--- Audit Fix: Strict prefix/exact matching (mencegah "Prisoner" cocok dgn "Dangerous Prisoner"
--- atau "Gorilla" cocok dgn boss "The Gorilla King")
 local function NameMatches(instanceName, mobName)
     if not instanceName or not mobName then return false end
     local instLow = string.lower(instanceName)
@@ -1384,7 +1450,6 @@ local function NameMatches(instanceName, mobName)
     if string.sub(rest, 1, 2) == " [" or string.sub(rest, 1, 1) == "[" then
         return true
     end
-    -- Handle variasi spasi/angka di EnemySpawns (misal "Bandit 1")
     if string.match(rest, "^%s*%d+$") then
         return true
     end
@@ -1509,7 +1574,6 @@ local function FindActiveQuestFrame()
     return nil
 end
 
--- Returns: visible, combinedQuestText, curKills, reqKills, parsedFromUI
 local function ReadQuestProgress(stage)
     local defaultReq = (stage and stage[10]) or 8
     local questFrame = FindActiveQuestFrame()
@@ -1573,13 +1637,10 @@ local function ReadQuestProgress(stage)
         end
     end
 
-    -- Audit Fix: gabungkan semua teks di QuestFrame agar judul mob selalu terdeteksi
     local combinedText = table.concat(candidateTexts, " ")
     return true, combinedText, (cur or LocalKillCount), (req or defaultReq), (req ~= nil)
 end
 
--- Audit Fix: Mendukung bentuk jamak (Snowman->Snowmen, Military Spy->Military Spies,
--- Mercenary->Mercenaries, Sweet Thief->Sweet Thieves, Posessed Mummy->Posessed Mummies)
 local function QuestTitleMatchesMob(questTitleText, mobName)
     if not questTitleText or questTitleText == "" or not mobName then
         return true
@@ -1591,7 +1652,6 @@ local function QuestTitleMatchesMob(questTitleText, mobName)
         return true
     end
 
-    -- Bentuk jamak bahasa Inggris umum di Blox Fruits UI
     local variants = {}
     if string.sub(mobLow, -3) == "man" then
         table.insert(variants, string.sub(mobLow, 1, -4) .. "men")
@@ -1631,6 +1691,7 @@ local function ResetQuestFSM()
     UIWasConfirmedVisible = false
     CountedDeadMobs = {}
     QuestVerifyDeadline = 0
+    QuestVerifyRetried = false
     QuestCompletionStartedAt = 0
     SetProgressText("None (0/0)")
 end
@@ -1668,7 +1729,6 @@ local function StartBackgroundServices()
         end)
     end
 
-    -- Audit Fix: Throttle SimulationRadius ke tiap 1.0s (tidak perlu 60x/detik)
     if not SimRadiusConn then
         SimRadiusConn = RunService.Heartbeat:Connect(function()
             if not Running or not Alive then return end
@@ -1739,7 +1799,7 @@ local function StopBackgroundServices()
     if DeathMonitorConn then DeathMonitorConn:Disconnect(); DeathMonitorConn = nil end
 end
 
--- ================= WEAPON & FAST ATTACK ENGINE (CACHED) =================
+-- ================= WEAPON (MELEE / SWORD) & FAST ATTACK ENGINE =================
 
 local NetRegisterAttack = nil
 local NetRegisterHit = nil
@@ -1753,7 +1813,6 @@ pcall(function()
     end
 end)
 
--- Audit Fix: Retry dengan cooldown 3 detik jika CombatFramework belum siap saat awal join
 local function GetCombatController()
     if CachedCombatController then
         return CachedCombatController
@@ -1804,18 +1863,26 @@ local function HasTool(toolName)
     return false
 end
 
+local function ToolMatchesCategory(tool, category)
+    if not tool or not tool:IsA("Tool") then return false end
+    if tool.ToolTip == category then return true end
+    local attr = tool:GetAttribute("WeaponType")
+    if attr == category then return true end
+    return false
+end
+
 local function EquipWeapon(char, hum)
     if not char or not hum then return nil end
 
     local equipped = char:FindFirstChildOfClass("Tool")
-    if equipped and equipped.ToolTip == Config.WeaponType then
+    if equipped and ToolMatchesCategory(equipped, Config.WeaponType) then
         return equipped
     end
 
     local backpack = LP:FindFirstChild("Backpack")
     if backpack then
         for _, tool in ipairs(backpack:GetChildren()) do
-            if tool:IsA("Tool") and tool.ToolTip == Config.WeaponType then
+            if ToolMatchesCategory(tool, Config.WeaponType) then
                 pcall(function()
                     hum:EquipTool(tool)
                 end)
@@ -1915,7 +1982,6 @@ local function FireAttackOnce(char, root, weapon)
     end
 end
 
--- Helper: Combat loop untuk satu target Boss/Mob (dipakai Sea 2 Unlock & Sea 3 Unlock)
 local function FightSingleTarget(targetName, waitCF, allowBring, statusPrefix, char, hum, root)
     EnableHaki(char)
     local weapon = EquipWeapon(char, hum)
@@ -1989,8 +2055,11 @@ local function FightSingleTarget(targetName, waitCF, allowBring, statusPrefix, c
         root.CFrame = lockCF
     end
 
-    -- Serangan ditangani oleh FastAttack Thread (dan rate-limited via LastAttackAt)
-    SetStatus(string.format("%sFighting %s (HP: %d)", statusPrefix, targetName, math.floor(mobHum.Health)))
+    if weapon then
+        SetStatus(string.format("%sFighting %s (HP: %d)", statusPrefix, targetName, math.floor(mobHum.Health)))
+    else
+        SetStatus("Equip " .. Config.WeaponType .. " weapon!")
+    end
     return true
 end
 
@@ -2028,7 +2097,6 @@ local function RunAutoSea2Step(char, hum, root)
     local usedKey         = prog and prog.UsedKey == true
     local killedIceBoss   = prog and prog.KilledIceBoss == true
 
-    -- Step 4: Sudah selesai semua -> Teleport ke Second Sea
     if killedIceBoss or (okDress and dressFlag == 0) then
         QuestCurrentCount = 4
         QuestRequiredCount = 4
@@ -2047,7 +2115,6 @@ local function RunAutoSea2Step(char, hum, root)
         return
     end
 
-    -- Step 1: Bicara ke Military Detective di Prison untuk ambil Key
     if not talkedDetective and not usedKey and not HasTool("Key") then
         QuestCurrentCount = 1
         QuestRequiredCount = 4
@@ -2066,7 +2133,6 @@ local function RunAutoSea2Step(char, hum, root)
         return
     end
 
-    -- Step 2: Punya Key -> Pergi ke Frozen Village & buka pintu es
     if not usedKey and HasTool("Key") then
         QuestCurrentCount = 2
         QuestRequiredCount = 4
@@ -2096,7 +2162,6 @@ local function RunAutoSea2Step(char, hum, root)
         return
     end
 
-    -- Step 3: Kalahkan Ice Admiral
     QuestCurrentCount = 3
     QuestRequiredCount = 4
     SetProgressText("Defeat Ice Admiral (3/4)")
@@ -2105,7 +2170,6 @@ local function RunAutoSea2Step(char, hum, root)
 end
 
 -- ================= AUTO QUEST SEA 3 ENGINE (SEA 2 -> LEVEL 1500+) =================
--- Urutan: Bartilo (50 Swan Pirates -> Jeremy -> Colosseum Puzzle) -> Don Swan -> Rip Indra -> TravelZou
 
 local function TouchPartReliable(root, targetPart)
     if not root or not targetPart then return end
@@ -2116,7 +2180,6 @@ local function TouchPartReliable(root, targetPart)
             firetouchinterest(root, targetPart, 1)
         end)
     end
-    -- Fallback sentuhan fisik langsung
     pcall(function()
         root.CFrame = SafeUprightCF(targetPart.Position + Vector3.new(0, 1.5, 0))
     end)
@@ -2137,7 +2200,6 @@ local function ExtractPlateSymbol(plate)
     return nil
 end
 
--- Audit Fix: Gunakan Config.Sea3Unlock.ColosseumPlateOrder + firetouchinterest
 local function SolveColosseumPlates(root)
     local map = workspace:FindFirstChild("Map")
     local dressrosa = map and map:FindFirstChild("Dressrosa")
@@ -2149,7 +2211,6 @@ local function SolveColosseumPlates(root)
         return
     end
 
-    -- Petakan simbol ke plate jika label simbol tersedia di client
     local symbolMap = {}
     for _, child in ipairs(platesFolder:GetChildren()) do
         local sym = ExtractPlateSymbol(child)
@@ -2166,7 +2227,6 @@ local function SolveColosseumPlates(root)
         end
     end
 
-    -- Fallback ke Plate1..Plate8 jika simbol menggunakan Decal/Image tanpa teks
     if #orderedPlates == 0 then
         for i = 1, 8 do
             local p = platesFolder:FindFirstChild("Plate" .. tostring(i))
@@ -2240,7 +2300,6 @@ local function RunAutoSea3Step(char, hum, root)
 
     local cache = GetCachedSea3Progress()
 
-    -- Audit Fix: Jika semua remote status gagal (lag/disconnect), jangan lompat ke step berikutnya
     if not cache.okZCheck and not cache.okBart then
         SetStatus("Sea 3: Retrying quest progress...")
         InvalidateSeaProgressCache()
@@ -2251,7 +2310,6 @@ local function RunAutoSea3Step(char, hum, root)
     local killedIndra = (cache.okZCheck and cache.zCheck == 1)
         or (cache.okZTable and typeof(cache.zProg) == "table" and cache.zProg.KilledIndraBoss == true)
 
-    -- Step 6: Sudah kalahkan Rip Indra -> Travel ke Sea 3
     if killedIndra then
         CurrentMob = nil
         BringAnchorPos = nil
@@ -2271,7 +2329,6 @@ local function RunAutoSea3Step(char, hum, root)
         return
     end
 
-    -- Step 1-3: Bartilo Quest (0: 50 Swan Pirates, 1: Jeremy, 2: Colosseum, 3: Done)
     if not cache.okBart then
         SetStatus("Sea 3: Checking Bartilo status...")
         InvalidateSeaProgressCache()
@@ -2329,7 +2386,6 @@ local function RunAutoSea3Step(char, hum, root)
         end
     end
 
-    -- Step 4a: Akses ruangan Don Swan via Trevor
     if not cache.okTrevor then
         SetStatus("Sea 3: Checking Trevor status...")
         InvalidateSeaProgressCache()
@@ -2361,7 +2417,6 @@ local function RunAutoSea3Step(char, hum, root)
         return
     end
 
-    -- Step 4b: Kalahkan Don Swan jika belum siap Rip Indra
     local readyForIndra = (cache.okZCheck and cache.zCheck == 0)
         or (cache.okZTable and typeof(cache.zProg) == "table" and cache.zProg.KilledDonSwan == true)
 
@@ -2385,7 +2440,6 @@ local function RunAutoSea3Step(char, hum, root)
         return
     end
 
-    -- Step 5: King Red Head & rip_indra
     QuestCurrentCount = 5
     QuestRequiredCount = 6
     SetProgressText("Defeat rip_indra (5/6)")
@@ -2425,7 +2479,6 @@ local function EnsureIsland(stage)
     local _, _, root = GetCharacter()
     if not root then return false end
 
-    -- Sea 2: Jika di dalam Cursed Ship (Z > 20000) tapi target di luar
     if CurrentSea == 2 and root.Position.Z > 20000 and stage[6].Position.Z < 20000 then
         SetStatus("Exiting Cursed Ship...")
         pcall(function()
@@ -2436,7 +2489,6 @@ local function EnsureIsland(stage)
         return rOut ~= nil and rOut.Position.Z < 20000
     end
 
-    -- Sea 3: Jika di Submerged Island (Y < -1000) tapi target di permukaan (Y > -500)
     if CurrentSea == 3 and root.Position.Y < -1000 and stage[6].Position.Y > -500 then
         SetStatus("Exiting Submerged Island (Portal Castle)...")
         pcall(function()
@@ -2447,7 +2499,6 @@ local function EnsureIsland(stage)
         if not root then return false end
     end
 
-    -- Sea 3 Fast Portal shortcut untuk jarak jauh (> 4500 studs)
     if CurrentSea == 3 and not stage[8] and (root.Position - stage[6].Position).Magnitude > 4500 then
         local portals = {
             Config.Sea3Portals.CastleOnSea,
@@ -2637,7 +2688,6 @@ local function Step()
         return
     end
 
-    -- Cek batas level per Sea & transisi Auto Next Sea
     if CurrentSea == 1 and level >= Config.MaxLevel.Sea1 then
         if Config.AutoNextSea then
             RunAutoSea2Step(char, hum, root)
@@ -2675,7 +2725,6 @@ local function Step()
         CountedDeadMobs = {}
         TargetLabel.Text = "Target: " .. LockedStage[3]
 
-        -- Audit Fix: ReadQuestProgress dipanggil SETELAH LockedStage ditetapkan
         local questVisible, questTitleText, curKills, reqKills, parsedFromUI = ReadQuestProgress(LockedStage)
         QuestCurrentCount = curKills or 0
         QuestRequiredCount = (parsedFromUI and reqKills) or desiredStage[10] or 8
@@ -2741,14 +2790,22 @@ local function Step()
             return
         end
 
+        -- Re-resolve jika StreamingEnabled baru memunculkan NPC; tween halus jika masih jauh (>25 studs)
         questNPCCF = ResolveQuestNPCCF(LockedStage)
-
         char, hum, root = GetCharacter()
         if not root then return end
 
-        if (root.Position - questNPCCF.Position).Magnitude > 10 then
+        local remDist = (root.Position - questNPCCF.Position).Magnitude
+        if remDist > 25 then
+            if not MoveTo(questNPCCF) then
+                return
+            end
+            char, hum, root = GetCharacter()
+            if not root then return end
+        elseif remDist > 8 then
             root.CFrame = questNPCCF
         end
+
         EnableStabilizer(root)
         task.wait(Config.QuestSettleDelay)
 
@@ -2759,6 +2816,7 @@ local function Step()
 
         LocalKillCount = 0
         CountedDeadMobs = {}
+        QuestVerifyRetried = false
         QuestVerifyDeadline = os.clock() + Config.QuestVerifyWindow
         QuestState = "VERIFYING_QUEST"
         return
@@ -2775,6 +2833,15 @@ local function Step()
             SetStatus(string.format("Quest active! Farming %d %s", QuestRequiredCount, LockedStage[3]))
             QuestState = "FARMING"
             return
+        end
+
+        -- Retry StartQuest 1x di tengah jendela verifikasi jika server sempat drop/lag
+        local remaining = QuestVerifyDeadline - os.clock()
+        if not QuestVerifyRetried and remaining <= (Config.QuestVerifyWindow * 0.5) then
+            QuestVerifyRetried = true
+            pcall(function()
+                CommF:InvokeServer("StartQuest", LockedStage[4], LockedStage[5])
+            end)
         end
 
         if os.clock() >= QuestVerifyDeadline then
@@ -2865,7 +2932,7 @@ task.spawn(function()
         task.wait(interval)
 
         local activeCombatState = (QuestState == "FARMING" or QuestState == "SEA2_QUEST" or QuestState == "SEA3_QUEST")
-        if Running and activeCombatState and CurrentMob and CurrentMob.Parent then
+        if Running and MainLoopStarted and activeCombatState and CurrentMob and CurrentMob.Parent then
             pcall(function()
                 local char, hum, root = GetCharacter()
                 local mobHum = CurrentMob:FindFirstChildOfClass("Humanoid")
@@ -2885,6 +2952,14 @@ end)
 -- ================= UI INTERACTION, TOGGLE & DRAG =================
 
 local function SetRunning(state)
+    -- Audit Fix: Jangan tampilkan "Restarting..." jika inisialisasi gagal atau loop belum berjalan
+    if state and (not Alive or not MainLoopStarted) then
+        Running = false
+        SyncToggleVisuals()
+        SetStatus(InitErrorReason or "Waiting initialization...")
+        return
+    end
+
     Running = state
     SyncToggleVisuals()
 
@@ -2907,6 +2982,40 @@ end)
 
 MinimizeBtn.MouseButton1Click:Connect(function()
     SetUIOpen(false)
+end)
+
+WeaponBtn.MouseButton1Click:Connect(function()
+    if Config.WeaponType == "Melee" then
+        Config.WeaponType = "Sword"
+        WeaponBtn.BackgroundColor3 = Theme.Amber
+    else
+        Config.WeaponType = "Melee"
+        WeaponBtn.BackgroundColor3 = Theme.Cyan
+    end
+    WeaponBtn.Text = "Weapon: " .. Config.WeaponType
+
+    -- Langsung ganti senjata yang sedang dipegang
+    local char, hum = GetCharacter()
+    if char and hum then
+        EquipWeapon(char, hum)
+    end
+    SetStatus("Weapon switched to " .. Config.WeaponType)
+end)
+
+StatsModeBtn.MouseButton1Click:Connect(function()
+    if Config.AutoStatsMode == "Melee" then
+        Config.AutoStatsMode = "Sword"
+        StatsModeBtn.BackgroundColor3 = Theme.Amber
+    elseif Config.AutoStatsMode == "Sword" then
+        Config.AutoStatsMode = "OFF"
+        StatsModeBtn.BackgroundColor3 = Theme.MutedBtn
+    else
+        Config.AutoStatsMode = "Melee"
+        StatsModeBtn.BackgroundColor3 = Theme.Cyan
+    end
+    StatsModeBtn.Text = "Stats: " .. Config.AutoStatsMode
+    NextStatAt = 0
+    ProcessAutoStats()
 end)
 
 FastAtkBtn.MouseButton1Click:Connect(function()
@@ -3052,18 +3161,28 @@ end
 
 -- ================= INITIALIZATION =================
 
+-- Jika Sea belum terdeteksi saat awal load (misal map masih streaming), tunggu maksimal 8 detik lalu deteksi ulang
 if CurrentSea == 0 then
+    SetStatus("Detecting Sea (PlaceId: " .. tostring(game.PlaceId) .. ")...")
+    local deadline = os.clock() + 8.0
+    while CurrentSea == 0 and os.clock() < deadline do
+        task.wait(0.25)
+        CurrentSea = DetectCurrentSea()
+    end
+end
+
+Title.Text = GetSeaHeaderTitle()
+AutoNextSeaBtn.Text = GetNextSeaBtnText()
+
+if CurrentSea == 0 then
+    InitErrorReason = "Unsupported PlaceId: " .. tostring(game.PlaceId)
     Running = false
     Alive = false
     SyncToggleVisuals()
-    SetStatus("Unsupported PlaceId (Sea 1, 2 & 3 only)")
+    SetStatus(InitErrorReason)
     DisconnectInputListeners()
     warn("[TineHub] Unsupported PlaceId:", game.PlaceId)
     return
-end
-
-if not LP.Character then
-    LP.CharacterAdded:Wait()
 end
 
 local Remotes = RS:WaitForChild("Remotes", 30)
@@ -3071,34 +3190,45 @@ CommF = Remotes and Remotes:WaitForChild("CommF_", 30)
 RedeemRemote = Remotes and Remotes:FindFirstChild("Redeem")
 
 if not CommF then
+    InitErrorReason = "Remote CommF_ unavailable"
     Running = false
     Alive = false
     SyncToggleVisuals()
-    SetStatus("Remote CommF_ unavailable")
+    SetStatus(InitErrorReason)
     DisconnectInputListeners()
     return
 end
 
+-- Pilih tim otomatis jika pemain masih di layar Pilih Tim (sebelum Character spawn!)
 if not LP.Team then
+    SetStatus("Selecting team: " .. Config.Team .. "...")
     pcall(function()
         CommF:InvokeServer("SetTeam", Config.Team)
     end)
+    task.wait(0.5)
+end
+
+if not LP.Character then
+    SetStatus("Waiting for character spawn...")
+    LP.CharacterAdded:Wait()
 end
 
 local Data = LP:WaitForChild("Data", 30)
 local LevelValue = Data and Data:WaitForChild("Level", 30)
 
 if not LevelValue then
+    InitErrorReason = "Level data unavailable"
     Running = false
     Alive = false
     SyncToggleVisuals()
-    SetStatus("Level data unavailable")
+    SetStatus(InitErrorReason)
     DisconnectInputListeners()
     return
 end
 
 StartBackgroundServices()
-SetStatus(string.format("Ready (Sea %d)", CurrentSea))
+MainLoopStarted = true
+SetStatus(string.format("Ready (Sea %d | %s)", CurrentSea, Config.WeaponType))
 
 -- ================= MAIN LOOP =================
 
@@ -3116,4 +3246,4 @@ task.spawn(function()
     end
 end)
 
-print(string.format("[TineHub] Auto Farm v5 Audited loaded (Sea %d | 1-2800 + Auto Sea 2/3 + Redeem Codes)", CurrentSea))
+print(string.format("[TineHub] Auto Farm v6 loaded (Sea %d | PlaceId %d | Weapon %s)", CurrentSea, game.PlaceId, Config.WeaponType))
