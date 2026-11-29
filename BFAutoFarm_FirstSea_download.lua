@@ -1,6 +1,14 @@
 --[[
-    TINE HUB - BLOX FRUITS AUTO LEVEL (FIRST SEA 1-700) [SPEED OPTIMIZED + AUTO SEA 2 + REDEEM ALL CODES]
-    Single File | Cached FastAttack | Heartbeat BringMob | Fast FSM | Auto Sea 2 Quest | Redeem All Codes | Collapsible UI
+    TINE HUB - BLOX FRUITS AUTO LEVEL (SEA 1, SEA 2 & SEA 3: LV 1-2800) [V5 AUDITED]
+    Single File | Deep Audited | Cached FastAttack | Heartbeat BringMob | Fast FSM
+    Auto Sea 2 Quest (Ice Admiral) | Auto Sea 3 Quest (Bartilo + Don Swan + Rip Indra)
+    Full Sea 1/2/3 Quest Database | Redeem All Codes | Collapsible UI
+
+    BUILD / COORDINATE NOTE:
+    Koordinat CFrame di Config & tabel Stages bersifat update-dependent (terutama jika ada map rework).
+    Script otomatis memakai live posisi NPC (workspace.NPCs) & live spawn (workspace._WorldOrigin.EnemySpawns)
+    saat berada di area pulau. Untuk verifikasi koordinat manual in-game, jalankan di console executor:
+        print(game.Players.LocalPlayer.Character.HumanoidRootPart.CFrame)
 ]]
 
 if not game:IsLoaded() then
@@ -19,9 +27,22 @@ local LP = Players.LocalPlayer
 -- ================= CONFIGURATION =================
 
 local Config = {
+    PlaceIds = {
+        Sea1 = 2753915549,
+        Sea2 = 4442272183,
+        Sea3 = 7449423635,
+    },
+
+    MaxLevel = {
+        Sea1 = 700,
+        Sea2 = 1500,
+        Sea3 = 2800, -- Normal quest grinding cap (Update 30 Island Secrets -> 3000)
+    },
+
     Team = "Pirates",
     WeaponType = "Melee",
     AutoStatsTarget = "Melee", -- Strictly Melee Only
+    MaxStatLevel = 2800,       -- Ubah ke 3000 jika mengejar cap Island Secrets
 
     TweenSpeed = 340,          -- Turunkan ke 300 jika rubberband
 
@@ -36,11 +57,13 @@ local Config = {
     BringMob = true,
     AutoHaki = true,
     AutoStatsMelee = true,
-    AutoSea2 = true,           -- Otomatis jalankan Quest Sea 2 saat Level >= 700
+    AutoNextSea = true,        -- Sea 1 Lv 700+ -> Auto Sea 2 | Sea 2 Lv 1500+ -> Auto Sea 3
 
     AttackInterval = 0.04,
     HakiInterval = 8.0,
     StatInterval = 1.0,
+    SimRadiusInterval = 1.0,
+    QuestProgressPollTTL = 1.5, -- Cache polling remote Sea 2/3 agar loop combat tidak lag
 
     QuestSettleDelay = 0.08,
     QuestVerifyWindow = 0.45,
@@ -49,15 +72,49 @@ local Config = {
     StartMinimized = false,
     ToggleKey = Enum.KeyCode.RightShift,
 
-    -- Sea 2 Quest Coordinates (Update-dependent: verifikasi jika ada rework map)
-    Sea2 = {
+    -- Sea 2 Unlock Quest Coordinates (Sea 1, Lv 700+) [VERIFY IN-GAME if First Sea reworked]
+    Sea2Unlock = {
         DetectiveCF = CFrame.new(4849.29883, 5.65138149, 719.611877),
         IceDoorCF   = CFrame.new(1347.7124, 37.3751602, -1325.6488),
         IceBossWait = CFrame.new(1347.7124, 52.0, -1325.6488),
         BossName    = "Ice Admiral",
     },
 
-    -- Active Blox Fruits Codes (Updated Nov 2026)
+    -- Sea 3 Unlock Quest Coordinates (Sea 2, Lv 1500+: Bartilo + Don Swan + Rip Indra)
+    -- [VERIFY IN-GAME if Second Sea reworked]
+    Sea3Unlock = {
+        BartiloCF        = CFrame.new(-456.28952, 73.0200958, 299.895966),
+        SwanPirateAreaCF = CFrame.new(970, 121, 1217),
+        JeremyCF         = CFrame.new(2173, 449, 853),
+        ColosseumCF      = CFrame.new(-1836, 45, 1360),
+        TrevorCF         = CFrame.new(-379, 73, 290),
+        SwanRoomPortal   = Vector3.new(2284.912109375, 15.152046203613281, 905.48291015625),
+        SwanRoomExit     = Vector3.new(-288.46246337890625, 306.130615234375, 597.9988403320312),
+        DonSwanCF        = CFrame.new(2288.802, 15.187, 863.034),
+        KingRedHeadCF    = CFrame.new(-1926.322, 11.830, 1738.309),
+        MrCaptainCF      = CFrame.new(-2075, 38, -508),
+        RipIndraWaitCF   = CFrame.new(-1926.322, 30.0, 1738.309),
+        -- Urutan simbol Colosseum Bartilo (kode di tembok Mansion Don Swan) [VERIFY IN-GAME]
+        ColosseumPlateOrder = { "Y", "Z", "X", "N", "M", "B", "C", "F" },
+    },
+
+    -- Sea 2 Portal Vectors (requestEntrance)
+    Sea2Portals = {
+        CursedShipIn   = Vector3.new(923, 126, 32852),
+        CursedShipOut  = Vector3.new(-6509, 83, -133),
+        CursedShipDoor = CFrame.new(-6509, 83, -133),
+    },
+
+    -- Sea 3 Portal Vectors (requestEntrance) [VERIFY IN-GAME if Third Sea portals changed]
+    Sea3Portals = {
+        CastleOnSea   = Vector3.new(-5075, 314, -3150),
+        HydraIsland   = Vector3.new(5749, 611, -276),
+        Mansion       = Vector3.new(-12463, 374, -7551),
+        SubmergedFrom = CFrame.new(-16269, 25, 1372),     -- [VERIFY IN-GAME] Dermaga Tiki Outpost
+        SubmergedTo   = Vector3.new(10880, -2060, 9200),  -- [VERIFY IN-GAME] Area Submerged Island
+    },
+
+    -- Active Blox Fruits Codes
     RedeemCodes = {
         -- 2x EXP Boost Codes
         "EASTEREXP",
@@ -97,6 +154,15 @@ if env.BFAutoFarmStop then
     pcall(env.BFAutoFarmStop)
 end
 
+local CurrentSea = 0
+if game.PlaceId == Config.PlaceIds.Sea1 then
+    CurrentSea = 1
+elseif game.PlaceId == Config.PlaceIds.Sea2 then
+    CurrentSea = 2
+elseif game.PlaceId == Config.PlaceIds.Sea3 then
+    CurrentSea = 3
+end
+
 local Running = true
 local Alive = true
 local IsUIOpen = not Config.StartMinimized
@@ -107,6 +173,7 @@ local QuestState = "IDLE"
 local LockedStage = nil
 local CurrentMob = nil
 local BringAnchorPos = nil
+local BringTargetName = nil
 
 local QuestCurrentCount = 0
 local QuestRequiredCount = 0
@@ -121,6 +188,8 @@ local LastSpawnPatrolAt = 0
 
 local NextHakiAt = 0
 local NextStatAt = 0
+local NextSimRadiusAt = 0
+local LastAttackAt = 0
 
 local ActiveTween = nil
 local StabilizerBV = nil
@@ -128,6 +197,7 @@ local NoclipConn = nil
 local SimRadiusConn = nil
 local DeathMonitorConn = nil
 local BringMobConn = nil
+local CharAddedConn = nil
 local UISInputChangedConn = nil
 local UISInputBeganConn = nil
 local IdledConn = nil
@@ -135,7 +205,21 @@ local IdledConn = nil
 -- Cache tables
 local SpawnNodesCache = {}
 local CachedCombatController = nil
-local CombatControllerChecked = false
+local NextCombatControllerRetryAt = 0
+
+local Sea2ProgressCache = { fetchedAt = 0, prog = nil, okDress = false, dressFlag = nil }
+local Sea3ProgressCache = {
+    fetchedAt = 0,
+    okZCheck = false, zCheck = nil,
+    okZTable = false, zProg = nil,
+    okBart = false, bartStatus = nil,
+    okTrevor = false, trevorRes = nil,
+}
+
+local function InvalidateSeaProgressCache()
+    Sea2ProgressCache.fetchedAt = 0
+    Sea3ProgressCache.fetchedAt = 0
+end
 
 -- ================= TINE HUB GUI (MODERN & COLLAPSIBLE) =================
 
@@ -162,7 +246,9 @@ GUI.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 
 local guiParent
 pcall(function()
-    guiParent = gethui()
+    if typeof(gethui) == "function" then
+        guiParent = gethui()
+    end
 end)
 
 if not guiParent then
@@ -268,11 +354,22 @@ StatusDot.BorderSizePixel = 0
 StatusDot.Parent = Header
 Instance.new("UICorner", StatusDot).CornerRadius = UDim.new(1, 0)
 
+local function GetSeaHeaderTitle()
+    if CurrentSea == 1 then
+        return "TINE HUB  |  SEA 1 (1-700)"
+    elseif CurrentSea == 2 then
+        return "TINE HUB  |  SEA 2 (700-1500)"
+    elseif CurrentSea == 3 then
+        return "TINE HUB  |  SEA 3 (1500-2800)"
+    end
+    return "TINE HUB  |  UNSUPPORTED"
+end
+
 local Title = Instance.new("TextLabel")
 Title.Size = UDim2.new(1, -64, 1, 0)
 Title.Position = UDim2.new(0, 26, 0, 0)
 Title.BackgroundTransparency = 1
-Title.Text = "TINE HUB  |  SEA 1 + SEA 2"
+Title.Text = GetSeaHeaderTitle()
 Title.TextColor3 = Color3.new(1, 1, 1)
 Title.Font = Enum.Font.GothamBold
 Title.TextSize = 12
@@ -410,37 +507,47 @@ end)
 local FastAtkBtn = Instance.new("TextButton")
 FastAtkBtn.Size = UDim2.new(0.5, -14, 0, 28)
 FastAtkBtn.Position = UDim2.new(0, 10, 0, 208)
-FastAtkBtn.BackgroundColor3 = Theme.Green
+FastAtkBtn.BackgroundColor3 = Config.FastAttack and Theme.Green or Theme.MutedBtn
 FastAtkBtn.TextColor3 = Color3.new(1, 1, 1)
 FastAtkBtn.Font = Enum.Font.GothamBold
 FastAtkBtn.TextSize = 11
-FastAtkBtn.Text = "Fast Attack: ON"
+FastAtkBtn.Text = Config.FastAttack and "Fast Attack: ON" or "Fast Attack: OFF"
 FastAtkBtn.Parent = Main
 Instance.new("UICorner", FastAtkBtn).CornerRadius = UDim.new(0, 7)
 
 local BringMobBtn = Instance.new("TextButton")
 BringMobBtn.Size = UDim2.new(0.5, -14, 0, 28)
 BringMobBtn.Position = UDim2.new(0.5, 4, 0, 208)
-BringMobBtn.BackgroundColor3 = Theme.Green
+BringMobBtn.BackgroundColor3 = Config.BringMob and Theme.Green or Theme.MutedBtn
 BringMobBtn.TextColor3 = Color3.new(1, 1, 1)
 BringMobBtn.Font = Enum.Font.GothamBold
 BringMobBtn.TextSize = 11
-BringMobBtn.Text = "Bring Mob: ON"
+BringMobBtn.Text = Config.BringMob and "Bring Mob: ON" or "Bring Mob: OFF"
 BringMobBtn.Parent = Main
 Instance.new("UICorner", BringMobBtn).CornerRadius = UDim.new(0, 7)
 
--- ---------- Baris Fitur 2 (Auto Sea 2 & Redeem All Codes) ----------
+-- ---------- Baris Fitur 2 (Auto Next Sea & Redeem All Codes) ----------
 
-local AutoSea2Btn = Instance.new("TextButton")
-AutoSea2Btn.Size = UDim2.new(0.5, -14, 0, 28)
-AutoSea2Btn.Position = UDim2.new(0, 10, 0, 244)
-AutoSea2Btn.BackgroundColor3 = Config.AutoSea2 and Theme.Green or Theme.MutedBtn
-AutoSea2Btn.TextColor3 = Color3.new(1, 1, 1)
-AutoSea2Btn.Font = Enum.Font.GothamBold
-AutoSea2Btn.TextSize = 11
-AutoSea2Btn.Text = Config.AutoSea2 and "Auto Sea 2: ON" or "Auto Sea 2: OFF"
-AutoSea2Btn.Parent = Main
-Instance.new("UICorner", AutoSea2Btn).CornerRadius = UDim.new(0, 7)
+local function GetNextSeaBtnText()
+    local stateStr = Config.AutoNextSea and "ON" or "OFF"
+    if CurrentSea == 1 then
+        return "Auto Sea 2: " .. stateStr
+    elseif CurrentSea == 2 then
+        return "Auto Sea 3: " .. stateStr
+    end
+    return "Auto Sea 2/3: " .. stateStr
+end
+
+local AutoNextSeaBtn = Instance.new("TextButton")
+AutoNextSeaBtn.Size = UDim2.new(0.5, -14, 0, 28)
+AutoNextSeaBtn.Position = UDim2.new(0, 10, 0, 244)
+AutoNextSeaBtn.BackgroundColor3 = Config.AutoNextSea and Theme.Green or Theme.MutedBtn
+AutoNextSeaBtn.TextColor3 = Color3.new(1, 1, 1)
+AutoNextSeaBtn.Font = Enum.Font.GothamBold
+AutoNextSeaBtn.TextSize = 11
+AutoNextSeaBtn.Text = GetNextSeaBtnText()
+AutoNextSeaBtn.Parent = Main
+Instance.new("UICorner", AutoNextSeaBtn).CornerRadius = UDim.new(0, 7)
 
 local RedeemBtn = Instance.new("TextButton")
 RedeemBtn.Size = UDim2.new(0.5, -14, 0, 28)
@@ -477,7 +584,7 @@ FooterLabel.TextXAlignment = Enum.TextXAlignment.Center
 FooterLabel.Font = Enum.Font.GothamMedium
 FooterLabel.TextSize = 10
 FooterLabel.TextTruncate = Enum.TextTruncate.AtEnd
-FooterLabel.Text = "FSM: IDLE  |  Stat: Melee  |  [RightShift]"
+FooterLabel.Text = string.format("SEA %d | FSM: IDLE | [RightShift]", CurrentSea)
 FooterLabel.Parent = Main
 
 -- ---------- UI Helpers ----------
@@ -488,6 +595,12 @@ local function UpdateStatusDots()
     local dotColor = Running and Theme.Green or Theme.Red
     FloatDot.BackgroundColor3 = dotColor
     StatusDot.BackgroundColor3 = dotColor
+end
+
+local function SyncToggleVisuals()
+    UpdateStatusDots()
+    Toggle.Text = Running and "STOP AUTO FARM" or "START AUTO FARM"
+    Toggle.BackgroundColor3 = Running and Theme.Green or Theme.Red
 end
 
 local function SetUIOpen(open)
@@ -534,22 +647,22 @@ end
 
 local function SetStatus(text)
     StatusLabel.Text = "Status: " .. text
-    FooterLabel.Text = string.format("FSM: %s  |  Stat: Melee  |  [RightShift]", QuestState)
+    FooterLabel.Text = string.format("SEA %d | FSM: %s | [RightShift]", CurrentSea, QuestState)
 end
 
 local function SetProgressText(text)
     ProgressLabel.Text = "Quest: " .. text
-    FooterLabel.Text = string.format("FSM: %s  |  Stat: Melee  |  [RightShift]", QuestState)
+    FooterLabel.Text = string.format("SEA %d | FSM: %s | [RightShift]", CurrentSea, QuestState)
     UpdateProgressBar(QuestCurrentCount, QuestRequiredCount)
 end
 
-UpdateStatusDots()
+SyncToggleVisuals()
 
 -- ================= CHARACTER, STABILIZER & MOVEMENT =================
 
 local function GetCharacter()
     local char = LP.Character
-    if not char then return end
+    if not char then return nil, nil, nil end
 
     local hum = char:FindFirstChildOfClass("Humanoid")
     local root = char:FindFirstChild("HumanoidRootPart")
@@ -557,6 +670,7 @@ local function GetCharacter()
     if hum and root and hum.Health > 0 then
         return char, hum, root
     end
+    return nil, nil, nil
 end
 
 local function IsValidCFrame(cf)
@@ -572,7 +686,7 @@ local function SafeUprightCF(pos)
 end
 
 local function EnableStabilizer(root)
-    if not root then return end
+    if not root or not root.Parent then return end
     if not StabilizerBV or StabilizerBV.Parent ~= root then
         if StabilizerBV then
             pcall(function() StabilizerBV:Destroy() end)
@@ -610,6 +724,17 @@ local function CancelMove()
     end
 end
 
+local function StopFarmWithMessage(msg)
+    Running = false
+    CancelMove()
+    DisableStabilizer()
+    BringAnchorPos = nil
+    BringTargetName = nil
+    CurrentMob = nil
+    SyncToggleVisuals()
+    SetStatus(msg)
+end
+
 local function MoveTo(targetCF, cancelCheck)
     local _, _, root = GetCharacter()
     if not root then return false end
@@ -632,11 +757,16 @@ local function MoveTo(targetCF, cancelCheck)
     CancelMove()
 
     local duration = distance / math.max(Config.TweenSpeed, 1)
-    local tween = TweenService:Create(
-        root,
-        TweenInfo.new(duration, Enum.EasingStyle.Linear),
-        {CFrame = cleanCF}
-    )
+    local okTween, tween = pcall(function()
+        return TweenService:Create(
+            root,
+            TweenInfo.new(duration, Enum.EasingStyle.Linear),
+            {CFrame = cleanCF}
+        )
+    end)
+    if not okTween or not tween then
+        return false
+    end
 
     ActiveTween = tween
     tween:Play()
@@ -669,8 +799,11 @@ local function MoveTo(targetCF, cancelCheck)
         task.wait(0.03)
     end
 
-    local completed = (tween.PlaybackState == Enum.PlaybackState.Completed)
+    local _, _, finalRoot = GetCharacter()
+    local completed = (finalRoot == root) and (
+        (tween.PlaybackState == Enum.PlaybackState.Completed)
         or ((root.Position - cleanCF.Position).Magnitude <= 15)
+    )
 
     if ActiveTween == tween then
         ActiveTween = nil
@@ -679,7 +812,9 @@ local function MoveTo(targetCF, cancelCheck)
     return completed
 end
 
--- ================= FIRST SEA QUEST DATABASE (1-700) =================
+-- ================= QUEST DATABASES (SEA 1: 1-700 | SEA 2: 700-1500 | SEA 3: 1500-2800) =================
+-- Stage Format:
+-- {MinLv, MaxLv, MobName, QuestName, QuestLv, QuestNPCCF, FallbackMobCF, EntranceFrom, EntranceTo, ExpectedCount, QuestNPCName}
 
 local FISHMAN_FROM = CFrame.new(3865, 7, -1926)
 local FISHMAN_TO   = Vector3.new(61164, 12, 1820)
@@ -690,123 +825,449 @@ local SKY_TO       = Vector3.new(-7895, 5547, -380)
 local SKY2_FROM    = CFrame.new(-7895, 5547, -380)
 local SKY2_TO      = Vector3.new(-7895, 5547, -380)
 
-local Stages = {
+local Sea1Stages = {
     {1, 9, "Bandit", "BanditQuest1", 1,
         CFrame.new(1059, 16, 1550),
-        CFrame.new(1046, 27, 1561), nil, nil, 5},
+        CFrame.new(1046, 27, 1561), nil, nil, 5, "Bandit Quest Giver"},
 
     {10, 14, "Monkey", "JungleQuest", 1,
         CFrame.new(-1598, 36, 153),
-        CFrame.new(-1448, 68, 11), nil, nil, 6},
+        CFrame.new(-1448, 68, 11), nil, nil, 6, "Adventurer"},
 
     {15, 29, "Gorilla", "JungleQuest", 2,
         CFrame.new(-1598, 36, 153),
-        CFrame.new(-1130, 40, -525), nil, nil, 8},
+        CFrame.new(-1130, 40, -525), nil, nil, 8, "Adventurer"},
 
     {30, 39, "Pirate", "BuggyQuest1", 1,
         CFrame.new(-1140, 5, 3827),
-        CFrame.new(-1104, 14, 3896), nil, nil, 8},
+        CFrame.new(-1104, 14, 3896), nil, nil, 8, "Pirate Adventurer"},
 
     {40, 59, "Brute", "BuggyQuest1", 2,
         CFrame.new(-1140, 5, 3827),
-        CFrame.new(-1140, 15, 4323), nil, nil, 8},
+        CFrame.new(-1140, 15, 4323), nil, nil, 8, "Pirate Adventurer"},
 
     {60, 74, "Desert Bandit", "DesertQuest", 1,
         CFrame.new(897, 6, 4390),
-        CFrame.new(985, 16, 4418), nil, nil, 8},
+        CFrame.new(985, 16, 4418), nil, nil, 8, "Desert Adventurer"},
 
     {75, 89, "Desert Officer", "DesertQuest", 2,
         CFrame.new(897, 6, 4390),
-        CFrame.new(1547, 14, 4382), nil, nil, 6},
+        CFrame.new(1547, 14, 4382), nil, nil, 6, "Desert Adventurer"},
 
     {90, 99, "Snow Bandit", "SnowQuest", 1,
         CFrame.new(1387, 87, -1298),
-        CFrame.new(1356, 106, -1328), nil, nil, 7},
+        CFrame.new(1356, 106, -1328), nil, nil, 7, "Villager"},
 
     {100, 119, "Snowman", "SnowQuest", 2,
         CFrame.new(1387, 87, -1298),
-        CFrame.new(1219, 138, -1488), nil, nil, 8},
+        CFrame.new(1219, 138, -1488), nil, nil, 8, "Villager"},
 
     {120, 149, "Chief Petty Officer", "MarineQuest2", 1,
         CFrame.new(-5035, 29, 4324),
-        CFrame.new(-4931, 66, 4122), nil, nil, 8},
+        CFrame.new(-4931, 66, 4122), nil, nil, 8, "Marine"},
 
     {150, 174, "Sky Bandit", "SkyQuest", 1,
         CFrame.new(-4842, 718, -2623),
-        CFrame.new(-4956, 365, -2908), nil, nil, 7},
+        CFrame.new(-4956, 365, -2908), nil, nil, 7, "Sky Adventurer"},
 
     {175, 189, "Dark Master", "SkyQuest", 2,
         CFrame.new(-4842, 718, -2623),
-        CFrame.new(-5148, 439, -2333), nil, nil, 8},
+        CFrame.new(-5148, 439, -2333), nil, nil, 8, "Sky Adventurer"},
 
     {190, 209, "Prisoner", "PrisonerQuest", 1,
         CFrame.new(5310, 0, 475),
-        CFrame.new(5099, 0, 474), nil, nil, 8},
+        CFrame.new(5099, 0, 474), nil, nil, 8, "Jail Keeper"},
 
     {210, 249, "Dangerous Prisoner", "PrisonerQuest", 2,
         CFrame.new(5310, 0, 475),
-        CFrame.new(5655, 16, 866), nil, nil, 8},
+        CFrame.new(5655, 16, 866), nil, nil, 8, "Jail Keeper"},
 
     {250, 274, "Toga Warrior", "ColosseumQuest", 1,
         CFrame.new(-1580, 6, -2986),
-        CFrame.new(-1820, 52, -2741), nil, nil, 7},
+        CFrame.new(-1820, 52, -2741), nil, nil, 7, "Colosseum Quest Giver"},
 
     {275, 299, "Gladiator", "ColosseumQuest", 2,
         CFrame.new(-1580, 6, -2986),
-        CFrame.new(-1293, 56, -3339), nil, nil, 8},
+        CFrame.new(-1293, 56, -3339), nil, nil, 8, "Colosseum Quest Giver"},
 
     {300, 324, "Military Soldier", "MagmaQuest", 1,
         CFrame.new(-5313, 11, 8515),
-        CFrame.new(-5411, 11, 8454), nil, nil, 7},
+        CFrame.new(-5411, 11, 8454), nil, nil, 7, "The Mayor"},
 
     {325, 374, "Military Spy", "MagmaQuest", 2,
         CFrame.new(-5313, 11, 8515),
-        CFrame.new(-5803, 86, 8829), nil, nil, 8},
+        CFrame.new(-5803, 86, 8829), nil, nil, 8, "The Mayor"},
 
     {375, 399, "Fishman Warrior", "FishmanQuest", 1,
         CFrame.new(61123, 19, 1568),
         CFrame.new(60844, 98, 1298),
-        FISHMAN_FROM, FISHMAN_TO, 8},
+        FISHMAN_FROM, FISHMAN_TO, 8, "King Neptune"},
 
     {400, 449, "Fishman Commando", "FishmanQuest", 2,
         CFrame.new(61123, 19, 1568),
         CFrame.new(61738, 64, 1434),
-        FISHMAN_FROM, FISHMAN_TO, 7},
+        FISHMAN_FROM, FISHMAN_TO, 7, "King Neptune"},
 
     {450, 474, "God's Guard", "SkyExp1Quest", 1,
         CFrame.new(-4722, 845, -1950),
-        CFrame.new(-4628, 867, -1931), nil, nil, 7},
+        CFrame.new(-4628, 867, -1931), nil, nil, 7, "Mole"},
 
     {475, 524, "Shanda", "SkyExp1Quest", 2,
         CFrame.new(-7859, 5544, -381),
         CFrame.new(-7678, 5566, -497),
-        SKY_FROM, SKY_TO, 9},
+        SKY_FROM, SKY_TO, 9, "Mole"},
 
     {525, 549, "Royal Squad", "SkyExp2Quest", 1,
         CFrame.new(-7907, 5635, -1412),
         CFrame.new(-7624, 5658, -1467),
-        SKY2_FROM, SKY2_TO, 8},
+        SKY2_FROM, SKY2_TO, 8, "Sky Quest Giver 2"},
 
     {550, 624, "Royal Soldier", "SkyExp2Quest", 2,
         CFrame.new(-7907, 5635, -1412),
         CFrame.new(-7837, 5638, -1795),
-        SKY2_FROM, SKY2_TO, 8},
+        SKY2_FROM, SKY2_TO, 8, "Sky Quest Giver 2"},
 
     {625, 649, "Galley Pirate", "FountainQuest", 1,
         CFrame.new(5258, 39, 4050),
-        CFrame.new(5557, 152, 3999), nil, nil, 8},
+        CFrame.new(5557, 152, 3999), nil, nil, 8, "Freebooter"},
 
     {650, 699, "Galley Captain", "FountainQuest", 2,
         CFrame.new(5258, 39, 4050),
-        CFrame.new(5678, 93, 4967), nil, nil, 9}
+        CFrame.new(5678, 93, 4967), nil, nil, 9, "Freebooter"}
 }
 
+local CURSED_FROM = Config.Sea2Portals.CursedShipDoor
+local CURSED_TO   = Config.Sea2Portals.CursedShipIn
+
+local Sea2Stages = {
+    {700, 724, "Raider", "Area1Quest", 1,
+        CFrame.new(-427, 73, 1835),
+        CFrame.new(-737, 39, 2392), nil, nil, 8, "Area 1 Quest Giver"},
+
+    {725, 774, "Mercenary", "Area1Quest", 2,
+        CFrame.new(-427, 73, 1835),
+        CFrame.new(-973, 73, 1419), nil, nil, 8, "Area 1 Quest Giver"},
+
+    {775, 799, "Swan Pirate", "Area2Quest", 1,
+        CFrame.new(635, 73, 919),
+        CFrame.new(970, 121, 1217), nil, nil, 8, "Area 2 Quest Giver"},
+
+    {800, 874, "Factory Staff", "Area2Quest", 2,
+        CFrame.new(635, 73, 919),
+        CFrame.new(295, 73, -55), nil, nil, 8, "Area 2 Quest Giver"},
+
+    {875, 899, "Marine Lieutenant", "MarineQuest3", 1,
+        CFrame.new(-2440, 72, -3216),
+        CFrame.new(-2806, 73, -3038), nil, nil, 8, "Marine Quest Giver"},
+
+    {900, 949, "Marine Captain", "MarineQuest3", 2,
+        CFrame.new(-2440, 72, -3216),
+        CFrame.new(-1869, 73, -3320), nil, nil, 9, "Marine Quest Giver"},
+
+    {950, 974, "Zombie", "ZombieQuest", 1,
+        CFrame.new(-5497, 48, -795),
+        CFrame.new(-5634, 126, -697), nil, nil, 8, "Graveyard Quest Giver"},
+
+    {975, 999, "Vampire", "ZombieQuest", 2,
+        CFrame.new(-5497, 48, -795),
+        CFrame.new(-6027, 50, -1130), nil, nil, 8, "Graveyard Quest Giver"},
+
+    {1000, 1049, "Snow Trooper", "SnowMountainQuest", 1,
+        CFrame.new(607, 401, -5371),
+        CFrame.new(523, 440, -5484), nil, nil, 8, "Snow Quest Giver"},
+
+    {1050, 1099, "Winter Warrior", "SnowMountainQuest", 2,
+        CFrame.new(607, 401, -5371),
+        CFrame.new(1224, 460, -5332), nil, nil, 9, "Snow Quest Giver"},
+
+    {1100, 1124, "Lab Subordinate", "IceSideQuest", 1,
+        CFrame.new(-6060, 16, -4905),
+        CFrame.new(-5769, 37, -4468), nil, nil, 8, "Ice Quest Giver"},
+
+    {1125, 1174, "Horned Warrior", "IceSideQuest", 2,
+        CFrame.new(-6060, 16, -4905),
+        CFrame.new(-6400, 24, -5818), nil, nil, 9, "Ice Quest Giver"},
+
+    {1175, 1199, "Magma Ninja", "FireSideQuest", 1,
+        CFrame.new(-5429, 16, -5297),
+        CFrame.new(-5496, 58, -5929), nil, nil, 8, "Fire Quest Giver"},
+
+    {1200, 1249, "Lava Pirate", "FireSideQuest", 2,
+        CFrame.new(-5429, 16, -5297),
+        CFrame.new(-5169, 34, -4669), nil, nil, 8, "Fire Quest Giver"},
+
+    {1250, 1274, "Ship Deckhand", "ShipQuest1", 1,
+        CFrame.new(1037, 125, 32911),
+        CFrame.new(1185, 125, 32979),
+        CURSED_FROM, CURSED_TO, 8, "Rear Crew Quest Giver"},
+
+    {1275, 1299, "Ship Engineer", "ShipQuest1", 2,
+        CFrame.new(1037, 125, 32911),
+        CFrame.new(916, 44, 32970),
+        CURSED_FROM, CURSED_TO, 8, "Rear Crew Quest Giver"},
+
+    {1300, 1324, "Ship Steward", "ShipQuest2", 1,
+        CFrame.new(968, 125, 33244),
+        CFrame.new(918, 129, 33436),
+        CURSED_FROM, CURSED_TO, 8, "Front Crew Quest Giver"},
+
+    {1325, 1349, "Ship Officer", "ShipQuest2", 2,
+        CFrame.new(968, 125, 33244),
+        CFrame.new(786, 181, 33308),
+        CURSED_FROM, CURSED_TO, 8, "Front Crew Quest Giver"},
+
+    {1350, 1374, "Arctic Warrior", "FrostQuest", 1,
+        CFrame.new(5668, 28, -6483),
+        CFrame.new(5995, 57, -6183), nil, nil, 8, "Frost Quest Giver"},
+
+    {1375, 1424, "Snow Lurker", "FrostQuest", 2,
+        CFrame.new(5668, 28, -6483),
+        CFrame.new(5518, 60, -6828), nil, nil, 8, "Frost Quest Giver"},
+
+    {1425, 1449, "Sea Soldier", "ForgottenQuest", 1,
+        CFrame.new(-3054, 236, -10145),
+        CFrame.new(-3028, 64, -9775), nil, nil, 8, "Forgotten Quest Giver"},
+
+    {1450, 1499, "Water Fighter", "ForgottenQuest", 2,
+        CFrame.new(-3054, 236, -10145),
+        CFrame.new(-3262, 298, -10552), nil, nil, 8, "Forgotten Quest Giver"}
+}
+
+local SUB_FROM = Config.Sea3Portals.SubmergedFrom
+local SUB_TO   = Config.Sea3Portals.SubmergedTo
+
+local Sea3Stages = {
+    {1500, 1524, "Pirate Millionaire", "PiratePortQuest", 1,
+        CFrame.new(-290, 44, 5580),
+        CFrame.new(-435, 73, 5556), nil, nil, 8, "Pirate Port Quest Giver"},
+
+    {1525, 1574, "Pistol Billionaire", "PiratePortQuest", 2,
+        CFrame.new(-290, 44, 5580),
+        CFrame.new(-187, 86, 6013), nil, nil, 8, "Pirate Port Quest Giver"},
+
+    {1575, 1599, "Dragon Crew Warrior", "DragonCrewQuest", 1,
+        CFrame.new(5833, 52, -1105),
+        CFrame.new(6141, 51, -1340), nil, nil, 8, "Dragon Crew Quest Giver"},
+
+    {1600, 1624, "Dragon Crew Archer", "DragonCrewQuest", 2,
+        CFrame.new(5833, 52, -1105),
+        CFrame.new(6616, 441, 446), nil, nil, 8, "Dragon Crew Quest Giver"},
+
+    {1625, 1649, "Hydra Enforcer", "VenomCrewQuest", 1,
+        CFrame.new(5206, 1004, 748),
+        CFrame.new(4547, 1003, 334), nil, nil, 8, "Hydra Town Quest Giver"},
+
+    {1650, 1699, "Venomous Assailant", "VenomCrewQuest", 2,
+        CFrame.new(5206, 1004, 748),
+        CFrame.new(4674, 1003, 846), nil, nil, 8, "Hydra Town Quest Giver"},
+
+    {1700, 1724, "Marine Commodore", "MarineTreeQuest", 1,
+        CFrame.new(2180, 29, -6737),
+        CFrame.new(2490, 190, -7160), nil, nil, 8, "Marine Tree Quest Giver"},
+
+    {1725, 1774, "Marine Rear Admiral", "MarineTreeQuest", 2,
+        CFrame.new(2180, 29, -6737),
+        CFrame.new(3761, 124, -6823), nil, nil, 8, "Marine Tree Quest Giver"},
+
+    {1775, 1799, "Fishman Raider", "DeepForestIsland3", 1,
+        CFrame.new(-10582, 332, -8758),
+        CFrame.new(-10553, 521, -8176), nil, nil, 8, "Deep Forest Area 3 Quest Giver"},
+
+    {1800, 1824, "Fishman Captain", "DeepForestIsland3", 2,
+        CFrame.new(-10582, 332, -8758),
+        CFrame.new(-10789, 427, -9131), nil, nil, 8, "Deep Forest Area 3 Quest Giver"},
+
+    {1825, 1849, "Forest Pirate", "DeepForestIsland", 1,
+        CFrame.new(-13233, 332, -7626),
+        CFrame.new(-13489, 400, -7770), nil, nil, 8, "Deep Forest Quest Giver"},
+
+    {1850, 1899, "Mythological Pirate", "DeepForestIsland", 2,
+        CFrame.new(-13233, 332, -7626),
+        CFrame.new(-13508, 582, -6985), nil, nil, 8, "Deep Forest Quest Giver"},
+
+    {1900, 1924, "Jungle Pirate", "DeepForestIsland2", 1,
+        CFrame.new(-12682, 391, -9902),
+        CFrame.new(-12267, 459, -10277), nil, nil, 8, "Deep Forest Area 2 Quest Giver"},
+
+    {1925, 1974, "Musketeer Pirate", "DeepForestIsland2", 2,
+        CFrame.new(-12682, 391, -9902),
+        CFrame.new(-13291, 520, -9904), nil, nil, 8, "Deep Forest Area 2 Quest Giver"},
+
+    {1975, 1999, "Reborn Skeleton", "HauntedQuest1", 1,
+        CFrame.new(-9481, 142, 5566),
+        CFrame.new(-8761, 183, 6168), nil, nil, 8, "Haunted Castle Quest Giver 1"},
+
+    {2000, 2024, "Living Zombie", "HauntedQuest1", 2,
+        CFrame.new(-9481, 142, 5566),
+        CFrame.new(-10103, 238, 6179), nil, nil, 8, "Haunted Castle Quest Giver 1"},
+
+    {2025, 2049, "Demonic Soul", "HauntedQuest2", 1,
+        CFrame.new(-9517, 178, 6078),
+        CFrame.new(-9712, 204, 6193), nil, nil, 8, "Haunted Castle Quest Giver 2"},
+
+    {2050, 2074, "Posessed Mummy", "HauntedQuest2", 2,
+        CFrame.new(-9517, 178, 6078),
+        CFrame.new(-9545, 70, 6339), nil, nil, 8, "Haunted Castle Quest Giver 2"},
+
+    {2075, 2099, "Peanut Scout", "NutsIslandQuest", 1,
+        CFrame.new(-2106, 38, -10196),
+        CFrame.new(-2150, 122, -10358), nil, nil, 8, "Peanut Quest Giver"},
+
+    {2100, 2124, "Peanut President", "NutsIslandQuest", 2,
+        CFrame.new(-2106, 38, -10196),
+        CFrame.new(-2150, 122, -10358), nil, nil, 8, "Peanut Quest Giver"},
+
+    {2125, 2149, "Ice Cream Chef", "IceCreamIslandQuest", 1,
+        CFrame.new(-820, 66, -10966),
+        CFrame.new(-789, 209, -11009), nil, nil, 8, "Ice Cream Quest Giver"},
+
+    {2150, 2199, "Ice Cream Commander", "IceCreamIslandQuest", 2,
+        CFrame.new(-820, 66, -10966),
+        CFrame.new(-789, 209, -11009), nil, nil, 8, "Ice Cream Quest Giver"},
+
+    {2200, 2224, "Cookie Crafter", "CakeQuest1", 1,
+        CFrame.new(-2022, 38, -12028),
+        CFrame.new(-2321, 36, -12216), nil, nil, 8, "Cake Quest Giver 1"},
+
+    {2225, 2249, "Cake Guard", "CakeQuest1", 2,
+        CFrame.new(-2022, 38, -12028),
+        CFrame.new(-1418, 36, -12255), nil, nil, 8, "Cake Quest Giver 1"},
+
+    {2250, 2274, "Baking Staff", "CakeQuest2", 1,
+        CFrame.new(-1928, 38, -12842),
+        CFrame.new(-1980, 36, -12983), nil, nil, 8, "Cake Quest Giver 2"},
+
+    {2275, 2299, "Head Baker", "CakeQuest2", 2,
+        CFrame.new(-1928, 38, -12842),
+        CFrame.new(-2251, 52, -13033), nil, nil, 8, "Cake Quest Giver 2"},
+
+    {2300, 2324, "Cocoa Warrior", "ChocQuest1", 1,
+        CFrame.new(233, 25, -12201),
+        CFrame.new(167, 26, -12238), nil, nil, 8, "Chocolate Quest Giver 1"},
+
+    {2325, 2349, "Chocolate Bar Battler", "ChocQuest1", 2,
+        CFrame.new(233, 25, -12201),
+        CFrame.new(701, 25, -12708), nil, nil, 8, "Chocolate Quest Giver 1"},
+
+    {2350, 2374, "Sweet Thief", "ChocQuest2", 1,
+        CFrame.new(150, 25, -12775),
+        CFrame.new(-140, 25, -12652), nil, nil, 8, "Chocolate Quest Giver 2"},
+
+    {2375, 2399, "Candy Rebel", "ChocQuest2", 2,
+        CFrame.new(150, 25, -12775),
+        CFrame.new(47, 25, -13029), nil, nil, 8, "Chocolate Quest Giver 2"},
+
+    {2400, 2424, "Candy Pirate", "CandyQuest1", 1,
+        CFrame.new(-1151, 16, -14445),
+        CFrame.new(-1437, 17, -14385), nil, nil, 8, "Candy Cane Quest Giver"},
+
+    {2425, 2449, "Snow Demon", "CandyQuest1", 2,
+        CFrame.new(-1151, 16, -14445),
+        CFrame.new(-916, 17, -14638), nil, nil, 8, "Candy Cane Quest Giver"},
+
+    {2450, 2474, "Isle Outlaw", "TikiQuest1", 1,
+        CFrame.new(-16548, 56, -173),
+        CFrame.new(-16479, 226, -300), nil, nil, 8, "Tiki Quest Giver 1"},
+
+    {2475, 2499, "Island Boy", "TikiQuest1", 2,
+        CFrame.new(-16548, 56, -173),
+        CFrame.new(-16303, 188, -269), nil, nil, 8, "Tiki Quest Giver 1"},
+
+    {2500, 2524, "Sun-kissed Warrior", "TikiQuest2", 1,
+        CFrame.new(-16541, 55, 1051),
+        CFrame.new(-16347, 64, 984), nil, nil, 8, "Tiki Quest Giver 2"},
+
+    {2525, 2549, "Isle Champion", "TikiQuest2", 2,
+        CFrame.new(-16541, 55, 1051),
+        CFrame.new(-16634, 85, 1106), nil, nil, 8, "Tiki Quest Giver 2"},
+
+    {2550, 2574, "Serpent Hunter", "TikiQuest3", 1,
+        CFrame.new(-16665, 105, 1580),
+        CFrame.new(-16550, 105, 1500), nil, nil, 8, "Tiki Quest Giver 3"},
+
+    {2575, 2599, "Skull Slayer", "TikiQuest3", 2,
+        CFrame.new(-16665, 105, 1580),
+        CFrame.new(-16800, 105, 1650), nil, nil, 8, "Tiki Quest Giver 3"},
+
+    {2600, 2624, "Reef Bandit", "SubmergedQuest1", 1,
+        CFrame.new(10880, -2060, 9200),
+        CFrame.new(11106, -2058, 9154),
+        SUB_FROM, SUB_TO, 8, "Submerged Quest Giver 1"},
+
+    {2625, 2649, "Coral Pirate", "SubmergedQuest1", 2,
+        CFrame.new(10880, -2060, 9200),
+        CFrame.new(10655, -2018, 9254),
+        SUB_FROM, SUB_TO, 8, "Submerged Quest Giver 1"},
+
+    {2650, 2674, "Sea Chanter", "SubmergedQuest2", 1,
+        CFrame.new(10890, -2090, 9650),
+        CFrame.new(10820, -2080, 9720),
+        SUB_FROM, SUB_TO, 8, "Submerged Quest Giver 2"},
+
+    {2675, 2699, "Ocean Prophet", "SubmergedQuest2", 2,
+        CFrame.new(10890, -2090, 9650),
+        CFrame.new(11020, -2080, 9760),
+        SUB_FROM, SUB_TO, 8, "Submerged Quest Giver 2"},
+
+    {2700, 2724, "High Disciple", "SubmergedQuest3", 1,
+        CFrame.new(10920, -2120, 10050),
+        CFrame.new(10860, -2110, 10120),
+        SUB_FROM, SUB_TO, 8, "Submerged Quest Giver 3"},
+
+    {2725, 2800, "Grand Devotee", "SubmergedQuest3", 2,
+        CFrame.new(10920, -2120, 10050),
+        CFrame.new(11050, -2110, 10180),
+        SUB_FROM, SUB_TO, 8, "Submerged Quest Giver 3"}
+}
+
+local function GetActiveStages()
+    if CurrentSea == 2 then
+        return Sea2Stages
+    elseif CurrentSea == 3 then
+        return Sea3Stages
+    end
+    return Sea1Stages
+end
+
+local function GetCurrentSeaCap()
+    if CurrentSea == 1 then
+        return Config.MaxLevel.Sea1
+    elseif CurrentSea == 2 then
+        return Config.MaxLevel.Sea2
+    elseif CurrentSea == 3 then
+        return Config.MaxLevel.Sea3
+    end
+    return 700
+end
+
 local function GetStageForLevel(level)
-    for _, stage in ipairs(Stages) do
+    local stages = GetActiveStages()
+    for _, stage in ipairs(stages) do
         if level >= stage[1] and level <= stage[2] then
             return stage
         end
     end
+    if CurrentSea == 2 and level < 700 then
+        return Sea2Stages[1]
+    elseif CurrentSea == 3 and level < 1500 then
+        return Sea3Stages[1]
+    end
+    return nil
+end
+
+local function ResolveQuestNPCCF(stage)
+    local npcName = stage[11]
+    if npcName then
+        local npcs = workspace:FindFirstChild("NPCs")
+        local npc = npcs and npcs:FindFirstChild(npcName)
+        if npc then
+            local hrp = npc:FindFirstChild("HumanoidRootPart") or npc:FindFirstChildWhichIsA("BasePart")
+            if hrp then
+                return SafeUprightCF(hrp.Position)
+            end
+        end
+    end
+    return SafeUprightCF(stage[6].Position)
 end
 
 -- ================= REDEEM ALL CODES ENGINE =================
@@ -827,10 +1288,12 @@ local function RedeemAllCodes()
         end
 
         if not remote then
-            RedeemBtn.Text = "Remote Missing"
-            SetStatus("Redeem remote not found!")
-            task.wait(1.5)
-            RedeemBtn.Text = "Redeem All Codes"
+            if Alive then
+                RedeemBtn.Text = "Remote Missing"
+                SetStatus("Redeem remote not found!")
+                task.wait(1.5)
+                if Alive then RedeemBtn.Text = "Redeem All Codes" end
+            end
             IsRedeemingCodes = false
             return
         end
@@ -857,12 +1320,13 @@ local function RedeemAllCodes()
             task.wait(0.25)
         end
 
-        RedeemBtn.Text = string.format("Done! (%d OK)", successCount)
-        SetStatus(string.format("Redeem selesai (%d/%d kode baru aktif)", successCount, total))
-        task.wait(2.5)
-
         if Alive then
-            RedeemBtn.Text = "Redeem All Codes"
+            RedeemBtn.Text = string.format("Done! (%d OK)", successCount)
+            SetStatus(string.format("Redeem selesai (%d/%d kode baru aktif)", successCount, total))
+            task.wait(2.5)
+            if Alive then
+                RedeemBtn.Text = "Redeem All Codes"
+            end
         end
         IsRedeemingCodes = false
     end)
@@ -871,7 +1335,7 @@ end
 -- ================= AUTO STATS (MELEE ONLY) =================
 
 local function ProcessAutoStats()
-    if not Config.AutoStatsMelee then return end
+    if not Config.AutoStatsMelee or not CommF then return end
     if os.clock() < NextStatAt then return end
     NextStatAt = os.clock() + Config.StatInterval
 
@@ -892,7 +1356,7 @@ local function ProcessAutoStats()
         StatsLabel.Text = string.format("Auto Stats: Melee Only (Pts: %d)", availablePoints)
     end
 
-    if availablePoints > 0 and currentMeleeLv < 2550 then
+    if availablePoints > 0 and currentMeleeLv < Config.MaxStatLevel then
         task.spawn(function()
             pcall(function()
                 CommF:InvokeServer("AddPoint", Config.AutoStatsTarget, availablePoints)
@@ -903,11 +1367,28 @@ end
 
 -- ================= NPC DETECTION & BRING MOB =================
 
+-- Audit Fix: Strict prefix/exact matching (mencegah "Prisoner" cocok dgn "Dangerous Prisoner"
+-- atau "Gorilla" cocok dgn boss "The Gorilla King")
 local function NameMatches(instanceName, mobName)
     if not instanceName or not mobName then return false end
-    return instanceName == mobName
-        or string.sub(instanceName, 1, #mobName + 2) == mobName .. " ["
-        or string.find(string.lower(instanceName), string.lower(mobName), 1, true) ~= nil
+    local instLow = string.lower(instanceName)
+    local mobLow = string.lower(mobName)
+    if instLow == mobLow then
+        return true
+    end
+    local len = #mobLow
+    if string.sub(instLow, 1, len) ~= mobLow then
+        return false
+    end
+    local rest = string.sub(instLow, len + 1)
+    if string.sub(rest, 1, 2) == " [" or string.sub(rest, 1, 1) == "[" then
+        return true
+    end
+    -- Handle variasi spasi/angka di EnemySpawns (misal "Bandit 1")
+    if string.match(rest, "^%s*%d+$") then
+        return true
+    end
+    return false
 end
 
 local function FindNearestMob(mobName, root)
@@ -936,7 +1417,7 @@ local function FindNearestMob(mobName, root)
 end
 
 local function BringNearbyMobs(mobName, targetPos)
-    if not Config.BringMob or not targetPos then return end
+    if not Config.BringMob or not targetPos or not mobName then return end
 
     local enemies = workspace:FindFirstChild("Enemies")
     if not enemies then return end
@@ -970,7 +1451,7 @@ local function BringNearbyMobs(mobName, targetPos)
 end
 
 local function GetSpawnNodes(stage)
-    local key = stage[3]
+    local key = tostring(CurrentSea) .. "_" .. stage[3]
     if SpawnNodesCache[key] then
         return SpawnNodesCache[key]
     end
@@ -1028,27 +1509,36 @@ local function FindActiveQuestFrame()
     return nil
 end
 
+-- Returns: visible, combinedQuestText, curKills, reqKills, parsedFromUI
 local function ReadQuestProgress(stage)
     local defaultReq = (stage and stage[10]) or 8
     local questFrame = FindActiveQuestFrame()
 
     if not questFrame then
-        return false, "", LocalKillCount, defaultReq
+        return false, "", LocalKillCount, defaultReq, false
     end
 
+    local candidateTexts = {}
     local container = questFrame:FindFirstChild("Container")
     local questTitle = container and container:FindFirstChild("QuestTitle")
     local titleLabel = questTitle and questTitle:FindFirstChild("Title")
 
     if titleLabel and titleLabel:IsA("TextLabel") then
         local txt = titleLabel.Text or ""
+        if txt ~= "" then
+            table.insert(candidateTexts, txt)
+        end
+        pcall(function()
+            if titleLabel.ContentText and titleLabel.ContentText ~= "" and titleLabel.ContentText ~= txt then
+                table.insert(candidateTexts, titleLabel.ContentText)
+            end
+        end)
         local c1, r1 = string.match(txt, "(%d+)%s*/%s*(%d+)")
         if c1 and r1 and tonumber(r1) and tonumber(r1) > 0 then
-            return true, txt, tonumber(c1) or 0, tonumber(r1)
+            return true, txt, tonumber(c1) or 0, tonumber(r1), true
         end
     end
 
-    local candidateTexts = {}
     for _, desc in ipairs(questFrame:GetDescendants()) do
         if desc:IsA("TextLabel") and desc.Visible then
             local txt = desc.Text or ""
@@ -1076,14 +1566,57 @@ local function ReadQuestProgress(stage)
     if not req then
         for _, txt in ipairs(candidateTexts) do
             local n = string.match(txt, "(%d+)")
-            if n and tonumber(n) and tonumber(n) > 0 and tonumber(n) <= 20 then
+            if n and tonumber(n) and tonumber(n) > 0 and tonumber(n) <= 50 then
                 req = tonumber(n)
                 break
             end
         end
     end
 
-    return true, (candidateTexts[1] or ""), (cur or LocalKillCount), (req or defaultReq)
+    -- Audit Fix: gabungkan semua teks di QuestFrame agar judul mob selalu terdeteksi
+    local combinedText = table.concat(candidateTexts, " ")
+    return true, combinedText, (cur or LocalKillCount), (req or defaultReq), (req ~= nil)
+end
+
+-- Audit Fix: Mendukung bentuk jamak (Snowman->Snowmen, Military Spy->Military Spies,
+-- Mercenary->Mercenaries, Sweet Thief->Sweet Thieves, Posessed Mummy->Posessed Mummies)
+local function QuestTitleMatchesMob(questTitleText, mobName)
+    if not questTitleText or questTitleText == "" or not mobName then
+        return true
+    end
+    local titleLow = string.lower(questTitleText)
+    local mobLow = string.lower(mobName)
+
+    if string.find(titleLow, mobLow, 1, true) then
+        return true
+    end
+
+    -- Bentuk jamak bahasa Inggris umum di Blox Fruits UI
+    local variants = {}
+    if string.sub(mobLow, -3) == "man" then
+        table.insert(variants, string.sub(mobLow, 1, -4) .. "men")
+    end
+    if string.sub(mobLow, -1) == "y" then
+        table.insert(variants, string.sub(mobLow, 1, -2) .. "ies")
+    end
+    if string.sub(mobLow, -5) == "thief" then
+        table.insert(variants, string.sub(mobLow, 1, -6) .. "thieves")
+    end
+    if string.find(mobLow, "posessed", 1, true) then
+        local fixed = string.gsub(mobLow, "posessed", "possessed")
+        table.insert(variants, fixed)
+        if string.sub(fixed, -1) == "y" then
+            table.insert(variants, string.sub(fixed, 1, -2) .. "ies")
+        end
+    end
+
+    for _, v in ipairs(variants) do
+        if string.find(titleLow, v, 1, true) then
+            return true
+        end
+    end
+
+    return false
 end
 
 local function ResetQuestFSM()
@@ -1091,6 +1624,7 @@ local function ResetQuestFSM()
     LockedStage = nil
     CurrentMob = nil
     BringAnchorPos = nil
+    BringTargetName = nil
     QuestCurrentCount = 0
     QuestRequiredCount = 0
     LocalKillCount = 0
@@ -1104,6 +1638,16 @@ end
 -- ================= BACKGROUND SERVICES, BRINGMOB & KILL TRACKER =================
 
 local function StartBackgroundServices()
+    if not CharAddedConn then
+        CharAddedConn = LP.CharacterAdded:Connect(function()
+            CancelMove()
+            DisableStabilizer()
+            CurrentMob = nil
+            BringAnchorPos = nil
+            BringTargetName = nil
+        end)
+    end
+
     if not NoclipConn then
         NoclipConn = RunService.Stepped:Connect(function()
             if not Running or not Alive then return end
@@ -1124,9 +1668,13 @@ local function StartBackgroundServices()
         end)
     end
 
+    -- Audit Fix: Throttle SimulationRadius ke tiap 1.0s (tidak perlu 60x/detik)
     if not SimRadiusConn then
         SimRadiusConn = RunService.Heartbeat:Connect(function()
             if not Running or not Alive then return end
+            local now = os.clock()
+            if now < NextSimRadiusAt then return end
+            NextSimRadiusAt = now + Config.SimRadiusInterval
             pcall(function()
                 if typeof(sethiddenproperty) == "function" then
                     sethiddenproperty(LP, "SimulationRadius", math.huge)
@@ -1138,8 +1686,17 @@ local function StartBackgroundServices()
     if not BringMobConn then
         BringMobConn = RunService.Heartbeat:Connect(function()
             if not Running or not Alive or not Config.BringMob then return end
-            if QuestState ~= "FARMING" or not LockedStage or not BringAnchorPos then return end
-            BringNearbyMobs(LockedStage[3], BringAnchorPos)
+            if not BringAnchorPos or not BringTargetName then return end
+            if not CurrentMob or not CurrentMob.Parent then
+                BringAnchorPos = nil
+                return
+            end
+            local mh = CurrentMob:FindFirstChildOfClass("Humanoid")
+            if not mh or mh.Health <= 0 then
+                BringAnchorPos = nil
+                return
+            end
+            BringNearbyMobs(BringTargetName, BringAnchorPos)
         end)
     end
 
@@ -1151,6 +1708,12 @@ local function StartBackgroundServices()
             local _, _, root = GetCharacter()
             local enemies = workspace:FindFirstChild("Enemies")
             if not root or not enemies then return end
+
+            for mobObj in pairs(CountedDeadMobs) do
+                if not mobObj.Parent then
+                    CountedDeadMobs[mobObj] = nil
+                end
+            end
 
             for _, mob in ipairs(enemies:GetChildren()) do
                 if not CountedDeadMobs[mob] and NameMatches(mob.Name, LockedStage[3]) then
@@ -1169,6 +1732,7 @@ local function StartBackgroundServices()
 end
 
 local function StopBackgroundServices()
+    if CharAddedConn then CharAddedConn:Disconnect(); CharAddedConn = nil end
     if NoclipConn then NoclipConn:Disconnect(); NoclipConn = nil end
     if SimRadiusConn then SimRadiusConn:Disconnect(); SimRadiusConn = nil end
     if BringMobConn then BringMobConn:Disconnect(); BringMobConn = nil end
@@ -1189,18 +1753,26 @@ pcall(function()
     end
 end)
 
+-- Audit Fix: Retry dengan cooldown 3 detik jika CombatFramework belum siap saat awal join
 local function GetCombatController()
-    if CombatControllerChecked then
+    if CachedCombatController then
         return CachedCombatController
     end
-    CombatControllerChecked = true
+    local now = os.clock()
+    if now < NextCombatControllerRetryAt then
+        return nil
+    end
+    NextCombatControllerRetryAt = now + 3.0
+
     if typeof(getupvalues) == "function" then
         pcall(function()
             local ps = LP:FindFirstChild("PlayerScripts")
             local cfScript = ps and ps:FindFirstChild("CombatFramework")
             if cfScript then
                 local upvals = getupvalues(require(cfScript))
-                CachedCombatController = upvals and upvals[2]
+                if upvals and upvals[2] then
+                    CachedCombatController = upvals[2]
+                end
             end
         end)
     end
@@ -1255,7 +1827,7 @@ local function EquipWeapon(char, hum)
 end
 
 local function EnableHaki(char)
-    if not Config.AutoHaki or not char then return end
+    if not Config.AutoHaki or not char or not CommF then return end
     if char:FindFirstChild("HasBuso") or char:GetAttribute("HasBuso") then
         return
     end
@@ -1296,6 +1868,13 @@ local function GetBladeHits(root, maxRadius)
 end
 
 local function FireAttackOnce(char, root, weapon)
+    local now = os.clock()
+    local minGap = Config.FastAttack and Config.AttackInterval or 0.22
+    if now - LastAttackAt < minGap then
+        return
+    end
+    LastAttackAt = now
+
     local hitFired = false
 
     if Config.FastAttack and NetRegisterAttack and NetRegisterHit then
@@ -1336,32 +1915,118 @@ local function FireAttackOnce(char, root, weapon)
     end
 end
 
--- ================= AUTO QUEST SEA 2 ENGINE (LEVEL 700+) =================
+-- Helper: Combat loop untuk satu target Boss/Mob (dipakai Sea 2 Unlock & Sea 3 Unlock)
+local function FightSingleTarget(targetName, waitCF, allowBring, statusPrefix, char, hum, root)
+    EnableHaki(char)
+    local weapon = EquipWeapon(char, hum)
+    local mob = FindNearestMob(targetName, root)
 
-local function GetDressrosaProgress()
-    local ok, prog = pcall(function()
+    if not mob then
+        if CurrentMob then
+            InvalidateSeaProgressCache()
+        end
+        CurrentMob = nil
+        BringAnchorPos = nil
+        BringTargetName = nil
+        SetStatus(statusPrefix .. "Waiting " .. targetName .. "...")
+        if waitCF then
+            MoveTo(waitCF, function()
+                local _, _, r = GetCharacter()
+                return not Running or not Alive or (r and FindNearestMob(targetName, r) ~= nil)
+            end)
+        end
+        return false
+    end
+
+    CurrentMob = mob
+    local mobRoot = mob:FindFirstChild("HumanoidRootPart")
+    local mobHum = mob:FindFirstChildOfClass("Humanoid")
+    if not mobRoot or not mobHum or mobHum.Health <= 0 then
+        CurrentMob = nil
+        BringAnchorPos = nil
+        BringTargetName = nil
+        InvalidateSeaProgressCache()
+        return false
+    end
+
+    local mobPos = mobRoot.Position
+    local hoverPos = Vector3.new(mobPos.X, mobPos.Y + Config.HoverHeight, mobPos.Z)
+    local hoverCF = SafeUprightCF(hoverPos)
+
+    if (root.Position - hoverPos).Magnitude > 24 then
+        SetStatus(statusPrefix .. "Moving to " .. targetName .. "...")
+        MoveTo(hoverCF, function()
+            if not Running or not Alive then return true end
+            if not mob.Parent or mobHum.Health <= 0 then return true end
+            local _, _, r = GetCharacter()
+            return r and (r.Position - mobRoot.Position).Magnitude <= (Config.HoverHeight + 18)
+        end)
+    end
+
+    char, hum, root = GetCharacter()
+    if not root or not mob.Parent or mobHum.Health <= 0 then
+        CurrentMob = nil
+        BringAnchorPos = nil
+        BringTargetName = nil
+        InvalidateSeaProgressCache()
+        return false
+    end
+
+    CancelMove()
+    EnableStabilizer(root)
+
+    local latestPos = mobRoot.Position
+    if allowBring then
+        BringTargetName = targetName
+        BringAnchorPos = latestPos
+    else
+        BringTargetName = nil
+        BringAnchorPos = nil
+    end
+
+    local lockCF = SafeUprightCF(Vector3.new(latestPos.X, latestPos.Y + Config.HoverHeight, latestPos.Z))
+    if IsValidCFrame(lockCF) then
+        root.CFrame = lockCF
+    end
+
+    -- Serangan ditangani oleh FastAttack Thread (dan rate-limited via LastAttackAt)
+    SetStatus(string.format("%sFighting %s (HP: %d)", statusPrefix, targetName, math.floor(mobHum.Health)))
+    return true
+end
+
+-- ================= AUTO QUEST SEA 2 ENGINE (SEA 1 -> LEVEL 700+) =================
+
+local function GetCachedSea2Progress()
+    local now = os.clock()
+    if now - Sea2ProgressCache.fetchedAt < Config.QuestProgressPollTTL then
+        return Sea2ProgressCache.prog, Sea2ProgressCache.okDress, Sea2ProgressCache.dressFlag
+    end
+
+    local okP, prog = pcall(function()
         return CommF:InvokeServer("DressrosaQuestProgress")
     end)
-    if ok and typeof(prog) == "table" then
-        return prog
-    end
-    return nil
+    local okD, dressFlag = pcall(function()
+        return CommF:InvokeServer("DressrosaQuestProgress", "Dressrosa")
+    end)
+
+    Sea2ProgressCache.fetchedAt = now
+    Sea2ProgressCache.prog = (okP and typeof(prog) == "table") and prog or nil
+    Sea2ProgressCache.okDress = okD
+    Sea2ProgressCache.dressFlag = dressFlag
+    return Sea2ProgressCache.prog, Sea2ProgressCache.okDress, Sea2ProgressCache.dressFlag
 end
 
 local function RunAutoSea2Step(char, hum, root)
+    if not CommF then return end
     QuestState = "SEA2_QUEST"
     BringAnchorPos = nil
+    BringTargetName = nil
     TargetLabel.Text = "Target: Sea 2 Quest"
 
-    local prog = GetDressrosaProgress()
+    local prog, okDress, dressFlag = GetCachedSea2Progress()
     local talkedDetective = prog and prog.TalkedDetective == true
     local usedKey         = prog and prog.UsedKey == true
     local killedIceBoss   = prog and prog.KilledIceBoss == true
-
-    -- Cek juga flag numerik Dressrosa
-    local okDress, dressFlag = pcall(function()
-        return CommF:InvokeServer("DressrosaQuestProgress", "Dressrosa")
-    end)
 
     -- Step 4: Sudah selesai semua -> Teleport ke Second Sea
     if killedIceBoss or (okDress and dressFlag == 0) then
@@ -1377,6 +2042,7 @@ local function RunAutoSea2Step(char, hum, root)
         pcall(function()
             CommF:InvokeServer("TravelDressrosa")
         end)
+        InvalidateSeaProgressCache()
         task.wait(2.0)
         return
     end
@@ -1388,12 +2054,13 @@ local function RunAutoSea2Step(char, hum, root)
         SetProgressText("Talk Detective (1/4)")
         SetStatus("Sea 2: Moving to Military Detective (Prison)...")
 
-        if MoveTo(Config.Sea2.DetectiveCF) then
+        if MoveTo(Config.Sea2Unlock.DetectiveCF) then
             task.wait(0.2)
             SetStatus("Sea 2: Talking to Military Detective...")
             pcall(function()
                 CommF:InvokeServer("DressrosaQuestProgress", "Detective")
             end)
+            InvalidateSeaProgressCache()
             task.wait(0.5)
         end
         return
@@ -1406,7 +2073,7 @@ local function RunAutoSea2Step(char, hum, root)
         SetProgressText("Unlock Ice Door (2/4)")
         SetStatus("Sea 2: Moving to Frozen Village Ice Door...")
 
-        if MoveTo(Config.Sea2.IceDoorCF) then
+        if MoveTo(Config.Sea2Unlock.IceDoorCF) then
             char, hum, root = GetCharacter()
             if not root then return end
 
@@ -1423,85 +2090,396 @@ local function RunAutoSea2Step(char, hum, root)
             pcall(function()
                 CommF:InvokeServer("DressrosaQuestProgress", "Ice")
             end)
+            InvalidateSeaProgressCache()
             task.wait(0.6)
         end
         return
     end
 
-    -- Step 3: Kalahkan Ice Admiral di dalam gua Frozen Village
+    -- Step 3: Kalahkan Ice Admiral
     QuestCurrentCount = 3
     QuestRequiredCount = 4
     SetProgressText("Defeat Ice Admiral (3/4)")
     TargetLabel.Text = "Target: Ice Admiral [Boss]"
-
-    EnableHaki(char)
-    local weapon = EquipWeapon(char, hum)
-    local boss = FindNearestMob(Config.Sea2.BossName, root)
-
-    if not boss then
-        CurrentMob = nil
-        SetStatus("Sea 2: Waiting for Ice Admiral spawn...")
-        MoveTo(Config.Sea2.IceBossWait, function()
-            local _, _, r = GetCharacter()
-            return not Running or not Alive or (r and FindNearestMob(Config.Sea2.BossName, r) ~= nil)
-        end)
-        return
-    end
-
-    CurrentMob = boss
-    local bossRoot = boss:FindFirstChild("HumanoidRootPart")
-    local bossHum = boss:FindFirstChildOfClass("Humanoid")
-    if not bossRoot or not bossHum or bossHum.Health <= 0 then
-        CurrentMob = nil
-        return
-    end
-
-    local bossPos = bossRoot.Position
-    local hoverPos = Vector3.new(bossPos.X, bossPos.Y + Config.HoverHeight, bossPos.Z)
-    local hoverCF = SafeUprightCF(hoverPos)
-
-    if (root.Position - hoverPos).Magnitude > 24 then
-        SetStatus("Sea 2: Moving to Ice Admiral...")
-        MoveTo(hoverCF, function()
-            if not Running or not Alive then return true end
-            if not boss.Parent or bossHum.Health <= 0 then return true end
-            local _, _, r = GetCharacter()
-            return r and (r.Position - bossRoot.Position).Magnitude <= (Config.HoverHeight + 18)
-        end)
-    end
-
-    char, hum, root = GetCharacter()
-    if not root or not boss.Parent or bossHum.Health <= 0 then
-        CurrentMob = nil
-        return
-    end
-
-    CancelMove()
-    EnableStabilizer(root)
-
-    local latestPos = bossRoot.Position
-    local lockCF = SafeUprightCF(Vector3.new(latestPos.X, latestPos.Y + Config.HoverHeight, latestPos.Z))
-    if IsValidCFrame(lockCF) then
-        root.CFrame = lockCF
-    end
-
-    weapon = EquipWeapon(char, hum)
-    FireAttackOnce(char, root, weapon)
-    SetStatus(string.format("Sea 2: Fighting Ice Admiral (HP: %d)", math.floor(bossHum.Health)))
+    FightSingleTarget(Config.Sea2Unlock.BossName, Config.Sea2Unlock.IceBossWait, false, "Sea 2: ", char, hum, root)
 end
 
--- ================= ISLAND ENTRANCE & TRAVEL =================
+-- ================= AUTO QUEST SEA 3 ENGINE (SEA 2 -> LEVEL 1500+) =================
+-- Urutan: Bartilo (50 Swan Pirates -> Jeremy -> Colosseum Puzzle) -> Don Swan -> Rip Indra -> TravelZou
+
+local function TouchPartReliable(root, targetPart)
+    if not root or not targetPart then return end
+    if typeof(firetouchinterest) == "function" then
+        pcall(function()
+            firetouchinterest(root, targetPart, 0)
+            task.wait(0.05)
+            firetouchinterest(root, targetPart, 1)
+        end)
+    end
+    -- Fallback sentuhan fisik langsung
+    pcall(function()
+        root.CFrame = SafeUprightCF(targetPart.Position + Vector3.new(0, 1.5, 0))
+    end)
+end
+
+local function ExtractPlateSymbol(plate)
+    local attrSym = plate:GetAttribute("Symbol") or plate:GetAttribute("Letter")
+    if typeof(attrSym) == "string" and attrSym ~= "" then
+        return string.upper(attrSym)
+    end
+    for _, desc in ipairs(plate:GetDescendants()) do
+        if desc:IsA("TextLabel") and desc.Text and desc.Text ~= "" then
+            return string.upper(string.gsub(desc.Text, "%s+", ""))
+        elseif desc:IsA("StringValue") and desc.Value ~= "" then
+            return string.upper(string.gsub(desc.Value, "%s+", ""))
+        end
+    end
+    return nil
+end
+
+-- Audit Fix: Gunakan Config.Sea3Unlock.ColosseumPlateOrder + firetouchinterest
+local function SolveColosseumPlates(root)
+    local map = workspace:FindFirstChild("Map")
+    local dressrosa = map and map:FindFirstChild("Dressrosa")
+    local platesFolder = dressrosa and dressrosa:FindFirstChild("QuestPlates")
+
+    if not platesFolder then
+        SetStatus("Sea 3: Moving to Colosseum Puzzle...")
+        MoveTo(Config.Sea3Unlock.ColosseumCF)
+        return
+    end
+
+    -- Petakan simbol ke plate jika label simbol tersedia di client
+    local symbolMap = {}
+    for _, child in ipairs(platesFolder:GetChildren()) do
+        local sym = ExtractPlateSymbol(child)
+        if sym then
+            symbolMap[sym] = child
+        end
+    end
+
+    local orderedPlates = {}
+    for _, sym in ipairs(Config.Sea3Unlock.ColosseumPlateOrder) do
+        local matched = symbolMap[string.upper(sym)]
+        if matched then
+            table.insert(orderedPlates, matched)
+        end
+    end
+
+    -- Fallback ke Plate1..Plate8 jika simbol menggunakan Decal/Image tanpa teks
+    if #orderedPlates == 0 then
+        for i = 1, 8 do
+            local p = platesFolder:FindFirstChild("Plate" .. tostring(i))
+            if p then
+                table.insert(orderedPlates, p)
+            end
+        end
+    end
+
+    for idx, plate in ipairs(orderedPlates) do
+        if not Alive or not Running then return end
+        local btn = plate:FindFirstChild("Button") or plate:FindFirstChildWhichIsA("BasePart")
+        if btn and btn:IsA("BasePart") and btn.Color ~= Color3.fromRGB(75, 151, 75) then
+            SetStatus(string.format("Sea 3: Colosseum Plate %d/%d...", idx, #orderedPlates))
+            if MoveTo(SafeUprightCF(btn.Position + Vector3.new(0, 2, 0))) then
+                local _, _, curRoot = GetCharacter()
+                if curRoot then
+                    TouchPartReliable(curRoot, btn)
+                end
+                task.wait(0.25)
+            end
+        end
+    end
+    InvalidateSeaProgressCache()
+end
+
+local function GetCachedSea3Progress()
+    local now = os.clock()
+    if now - Sea3ProgressCache.fetchedAt < Config.QuestProgressPollTTL then
+        return Sea3ProgressCache
+    end
+
+    local okZCheck, zCheck = pcall(function()
+        return CommF:InvokeServer("ZQuestProgress", "Check")
+    end)
+    local okZTable, zProg = pcall(function()
+        return CommF:InvokeServer("ZQuestProgress")
+    end)
+    local okBart, bartStatus = pcall(function()
+        return CommF:InvokeServer("BartiloQuestProgress", "Bartilo")
+    end)
+    local okTrevor, trevorRes = pcall(function()
+        return CommF:InvokeServer("TalkTrevor", "1")
+    end)
+
+    Sea3ProgressCache.fetchedAt = now
+    Sea3ProgressCache.okZCheck = okZCheck
+    Sea3ProgressCache.zCheck = zCheck
+    Sea3ProgressCache.okZTable = okZTable
+    Sea3ProgressCache.zProg = zProg
+    Sea3ProgressCache.okBart = okBart
+    Sea3ProgressCache.bartStatus = bartStatus
+    Sea3ProgressCache.okTrevor = okTrevor
+    Sea3ProgressCache.trevorRes = trevorRes
+    return Sea3ProgressCache
+end
+
+local function RunAutoSea3Step(char, hum, root)
+    if not CommF then return end
+    QuestState = "SEA3_QUEST"
+    TargetLabel.Text = "Target: Sea 3 Quest"
+
+    if root.Position.Z > 20000 then
+        SetStatus("Sea 3: Exiting Cursed Ship...")
+        pcall(function()
+            CommF:InvokeServer("requestEntrance", Config.Sea2Portals.CursedShipOut)
+        end)
+        task.wait(0.6)
+        return
+    end
+
+    local cache = GetCachedSea3Progress()
+
+    -- Audit Fix: Jika semua remote status gagal (lag/disconnect), jangan lompat ke step berikutnya
+    if not cache.okZCheck and not cache.okBart then
+        SetStatus("Sea 3: Retrying quest progress...")
+        InvalidateSeaProgressCache()
+        task.wait(0.5)
+        return
+    end
+
+    local killedIndra = (cache.okZCheck and cache.zCheck == 1)
+        or (cache.okZTable and typeof(cache.zProg) == "table" and cache.zProg.KilledIndraBoss == true)
+
+    -- Step 6: Sudah kalahkan Rip Indra -> Travel ke Sea 3
+    if killedIndra then
+        CurrentMob = nil
+        BringAnchorPos = nil
+        BringTargetName = nil
+        QuestCurrentCount = 6
+        QuestRequiredCount = 6
+        SetProgressText("Sea 3 Unlocked (6/6)")
+        SetStatus("Sea 3 unlocked! Traveling to Third Sea...")
+
+        MoveTo(Config.Sea3Unlock.MrCaptainCF)
+        task.wait(0.25)
+        pcall(function()
+            CommF:InvokeServer("TravelZou")
+        end)
+        InvalidateSeaProgressCache()
+        task.wait(2.5)
+        return
+    end
+
+    -- Step 1-3: Bartilo Quest (0: 50 Swan Pirates, 1: Jeremy, 2: Colosseum, 3: Done)
+    if not cache.okBart then
+        SetStatus("Sea 3: Checking Bartilo status...")
+        InvalidateSeaProgressCache()
+        task.wait(0.4)
+        return
+    end
+
+    if cache.bartStatus ~= 3 then
+        if cache.bartStatus == 0 then
+            QuestCurrentCount = 1
+            QuestRequiredCount = 6
+            TargetLabel.Text = "Target: Bartilo - 50 Swan Pirates"
+
+            local qVisible, qTitle, curK, reqK = ReadQuestProgress(nil)
+            if not qVisible or not QuestTitleMatchesMob(qTitle, "Swan Pirate") then
+                SetProgressText("Bartilo: Take Quest (1/6)")
+                SetStatus("Sea 3: Talking to Bartilo (Cafe)...")
+                if qVisible and not QuestTitleMatchesMob(qTitle, "Swan Pirate") then
+                    pcall(function() CommF:InvokeServer("AbandonQuest") end)
+                    task.wait(0.2)
+                end
+                if MoveTo(Config.Sea3Unlock.BartiloCF) then
+                    task.wait(0.2)
+                    pcall(function()
+                        CommF:InvokeServer("StartQuest", "BartiloQuest", 1)
+                    end)
+                    InvalidateSeaProgressCache()
+                    task.wait(0.4)
+                end
+                return
+            end
+
+            SetProgressText(string.format("Bartilo Pirates (%d/%d)", curK or 0, reqK or 50))
+            FightSingleTarget("Swan Pirate", Config.Sea3Unlock.SwanPirateAreaCF, true, "Bartilo: ", char, hum, root)
+            return
+
+        elseif cache.bartStatus == 1 then
+            QuestCurrentCount = 2
+            QuestRequiredCount = 6
+            SetProgressText("Bartilo: Defeat Jeremy (2/6)")
+            TargetLabel.Text = "Target: Jeremy [Boss]"
+            FightSingleTarget("Jeremy", Config.Sea3Unlock.JeremyCF, false, "Bartilo: ", char, hum, root)
+            return
+
+        elseif cache.bartStatus == 2 then
+            QuestCurrentCount = 3
+            QuestRequiredCount = 6
+            SetProgressText("Bartilo: Colosseum Puzzle (3/6)")
+            TargetLabel.Text = "Target: Colosseum Gladiators"
+            CurrentMob = nil
+            BringAnchorPos = nil
+            BringTargetName = nil
+            SolveColosseumPlates(root)
+            return
+        end
+    end
+
+    -- Step 4a: Akses ruangan Don Swan via Trevor
+    if not cache.okTrevor then
+        SetStatus("Sea 3: Checking Trevor status...")
+        InvalidateSeaProgressCache()
+        task.wait(0.4)
+        return
+    end
+
+    if cache.trevorRes ~= 0 then
+        QuestCurrentCount = 4
+        QuestRequiredCount = 6
+        SetProgressText("Unlock Don Swan Room (4/6)")
+        TargetLabel.Text = "Target: Trevor ($1M+ Fruit)"
+        CurrentMob = nil
+        BringAnchorPos = nil
+        BringTargetName = nil
+
+        if (root.Position - Config.Sea3Unlock.TrevorCF.Position).Magnitude > 25 then
+            SetStatus("Sea 3: Moving to Trevor (Mansion)...")
+            MoveTo(Config.Sea3Unlock.TrevorCF)
+        end
+
+        pcall(function()
+            CommF:InvokeServer("TalkTrevor", "1")
+            CommF:InvokeServer("TalkTrevor", "2")
+        end)
+        InvalidateSeaProgressCache()
+        SetStatus("Sea 3: Berikan buah >= $1M ke Trevor untuk buka Don Swan!")
+        task.wait(1.5)
+        return
+    end
+
+    -- Step 4b: Kalahkan Don Swan jika belum siap Rip Indra
+    local readyForIndra = (cache.okZCheck and cache.zCheck == 0)
+        or (cache.okZTable and typeof(cache.zProg) == "table" and cache.zProg.KilledDonSwan == true)
+
+    if not readyForIndra then
+        QuestCurrentCount = 4
+        QuestRequiredCount = 6
+        SetProgressText("Defeat Don Swan (4/6)")
+        TargetLabel.Text = "Target: Don Swan [Boss]"
+
+        if (root.Position - Config.Sea3Unlock.DonSwanCF.Position).Magnitude > 600 then
+            SetStatus("Sea 3: Entering Don Swan's Room...")
+            pcall(function()
+                CommF:InvokeServer("requestEntrance", Config.Sea3Unlock.SwanRoomPortal)
+            end)
+            task.wait(0.6)
+            char, hum, root = GetCharacter()
+            if not root then return end
+        end
+
+        FightSingleTarget("Don Swan", Config.Sea3Unlock.DonSwanCF, false, "Sea 3: ", char, hum, root)
+        return
+    end
+
+    -- Step 5: King Red Head & rip_indra
+    QuestCurrentCount = 5
+    QuestRequiredCount = 6
+    SetProgressText("Defeat rip_indra (5/6)")
+    TargetLabel.Text = "Target: rip_indra [Boss]"
+
+    if (root.Position - Config.Sea3Unlock.DonSwanCF.Position).Magnitude < 350 then
+        pcall(function()
+            CommF:InvokeServer("requestEntrance", Config.Sea3Unlock.SwanRoomExit)
+        end)
+        task.wait(0.5)
+        char, hum, root = GetCharacter()
+        if not root then return end
+    end
+
+    local indraBoss = FindNearestMob("rip_indra", root)
+    if indraBoss then
+        FightSingleTarget("rip_indra", Config.Sea3Unlock.RipIndraWaitCF, false, "Sea 3: ", char, hum, root)
+        return
+    end
+
+    SetStatus("Sea 3: Moving to King Red Head (Colosseum)...")
+    if MoveTo(Config.Sea3Unlock.KingRedHeadCF) then
+        task.wait(0.25)
+        SetStatus("Sea 3: Starting Rip Indra battle...")
+        pcall(function()
+            CommF:InvokeServer("ZQuestProgress", "Begin")
+        end)
+        InvalidateSeaProgressCache()
+        task.wait(1.0)
+    end
+end
+
+-- ================= ISLAND ENTRANCE & TRAVEL (SEA 1, 2, 3) =================
 
 local function EnsureIsland(stage)
+    if not CommF then return false end
+    local _, _, root = GetCharacter()
+    if not root then return false end
+
+    -- Sea 2: Jika di dalam Cursed Ship (Z > 20000) tapi target di luar
+    if CurrentSea == 2 and root.Position.Z > 20000 and stage[6].Position.Z < 20000 then
+        SetStatus("Exiting Cursed Ship...")
+        pcall(function()
+            CommF:InvokeServer("requestEntrance", Config.Sea2Portals.CursedShipOut)
+        end)
+        task.wait(0.5)
+        local _, _, rOut = GetCharacter()
+        return rOut ~= nil and rOut.Position.Z < 20000
+    end
+
+    -- Sea 3: Jika di Submerged Island (Y < -1000) tapi target di permukaan (Y > -500)
+    if CurrentSea == 3 and root.Position.Y < -1000 and stage[6].Position.Y > -500 then
+        SetStatus("Exiting Submerged Island (Portal Castle)...")
+        pcall(function()
+            CommF:InvokeServer("requestEntrance", Config.Sea3Portals.CastleOnSea)
+        end)
+        task.wait(0.5)
+        _, _, root = GetCharacter()
+        if not root then return false end
+    end
+
+    -- Sea 3 Fast Portal shortcut untuk jarak jauh (> 4500 studs)
+    if CurrentSea == 3 and not stage[8] and (root.Position - stage[6].Position).Magnitude > 4500 then
+        local portals = {
+            Config.Sea3Portals.CastleOnSea,
+            Config.Sea3Portals.HydraIsland,
+            Config.Sea3Portals.Mansion,
+        }
+        local bestPortal = nil
+        local bestDist = (root.Position - stage[6].Position).Magnitude
+        for _, pVec in ipairs(portals) do
+            local d = (pVec - stage[6].Position).Magnitude
+            if d + 1200 < bestDist then
+                bestDist = d
+                bestPortal = pVec
+            end
+        end
+        if bestPortal then
+            SetStatus("Using Sea 3 Portal shortcut...")
+            pcall(function()
+                CommF:InvokeServer("requestEntrance", bestPortal)
+            end)
+            task.wait(0.4)
+            _, _, root = GetCharacter()
+            if not root then return false end
+        end
+    end
+
     local entranceFrom = stage[8]
     local entranceTo   = stage[9]
 
     if not entranceFrom or not entranceTo then
         return true
     end
-
-    local _, _, root = GetCharacter()
-    if not root then return false end
 
     if (root.Position - stage[6].Position).Magnitude < 2800 then
         return true
@@ -1533,7 +2511,8 @@ local function EnsureIsland(stage)
         task.wait(0.6)
     end
 
-    return (newRoot.Position - stage[6].Position).Magnitude < 2800
+    local _, _, finalRoot = GetCharacter()
+    return finalRoot ~= nil and (finalRoot.Position - stage[6].Position).Magnitude < 2800
 end
 
 -- ================= MOB FARMING EXECUTION =================
@@ -1561,6 +2540,7 @@ local function FarmStageMobs(stage, level, char, hum, root)
     if not mob then
         CurrentMob = nil
         BringAnchorPos = nil
+        BringTargetName = nil
         SetStatus(string.format("Finding %s (%d/%d)", stage[3], QuestCurrentCount, QuestRequiredCount))
 
         local nodes = GetSpawnNodes(stage)
@@ -1582,6 +2562,7 @@ local function FarmStageMobs(stage, level, char, hum, root)
     if not mobRoot or not mobHum then
         CurrentMob = nil
         BringAnchorPos = nil
+        BringTargetName = nil
         return
     end
 
@@ -1608,6 +2589,7 @@ local function FarmStageMobs(stage, level, char, hum, root)
     if not root or not mob.Parent or mobHum.Health <= 0 then
         CurrentMob = nil
         BringAnchorPos = nil
+        BringTargetName = nil
         return
     end
 
@@ -1615,6 +2597,7 @@ local function FarmStageMobs(stage, level, char, hum, root)
     EnableStabilizer(root)
 
     local latestMobPos = mobRoot.Position
+    BringTargetName = stage[3]
     BringAnchorPos = latestMobPos
 
     local lockCF = SafeUprightCF(Vector3.new(latestMobPos.X, latestMobPos.Y + Config.HoverHeight, latestMobPos.Z))
@@ -1632,8 +2615,18 @@ end
 -- ================= MAIN QUEST FSM STEP =================
 
 local function Step()
-    local level = LP.Data.Level.Value
-    LevelLabel.Text = "Level: " .. level .. " / 700"
+    if not CommF then return end
+
+    local data = LP:FindFirstChild("Data")
+    local lvObj = data and data:FindFirstChild("Level")
+    if not lvObj then
+        SetStatus("Waiting player data...")
+        return
+    end
+
+    local level = lvObj.Value
+    local seaCap = GetCurrentSeaCap()
+    LevelLabel.Text = string.format("Level: %d / %d (Sea %d)", level, seaCap, CurrentSea)
 
     ProcessAutoStats()
 
@@ -1644,26 +2637,31 @@ local function Step()
         return
     end
 
-    -- Jika sudah mencapai Level 700+
-    if level >= 700 then
-        if Config.AutoSea2 then
+    -- Cek batas level per Sea & transisi Auto Next Sea
+    if CurrentSea == 1 and level >= Config.MaxLevel.Sea1 then
+        if Config.AutoNextSea then
             RunAutoSea2Step(char, hum, root)
             return
         else
-            SetStatus("Level 700 reached! Enable Auto Sea 2 to continue.")
-            CancelMove()
-            DisableStabilizer()
-            Running = false
-            UpdateStatusDots()
+            StopFarmWithMessage("Level 700 reached! Enable Auto Sea 2 to continue.")
             return
         end
+    elseif CurrentSea == 2 and level >= Config.MaxLevel.Sea2 then
+        if Config.AutoNextSea then
+            RunAutoSea3Step(char, hum, root)
+            return
+        else
+            StopFarmWithMessage("Level 1500 reached! Enable Auto Sea 3 to continue.")
+            return
+        end
+    elseif CurrentSea == 3 and level >= Config.MaxLevel.Sea3 then
+        StopFarmWithMessage(string.format("Level %d reached! Sea 3 Grind Completed.", Config.MaxLevel.Sea3))
+        return
     end
 
-    if QuestState == "SEA2_QUEST" then
+    if QuestState == "SEA2_QUEST" or QuestState == "SEA3_QUEST" then
         ResetQuestFSM()
     end
-
-    local questVisible, _, curKills, reqKills = ReadQuestProgress(LockedStage)
 
     if QuestState == "IDLE" then
         local desiredStage = GetStageForLevel(level)
@@ -1675,11 +2673,26 @@ local function Step()
         LockedStage = desiredStage
         LocalKillCount = 0
         CountedDeadMobs = {}
-        QuestCurrentCount = curKills or 0
-        QuestRequiredCount = reqKills or desiredStage[10] or 8
         TargetLabel.Text = "Target: " .. LockedStage[3]
 
+        -- Audit Fix: ReadQuestProgress dipanggil SETELAH LockedStage ditetapkan
+        local questVisible, questTitleText, curKills, reqKills, parsedFromUI = ReadQuestProgress(LockedStage)
+        QuestCurrentCount = curKills or 0
+        QuestRequiredCount = (parsedFromUI and reqKills) or desiredStage[10] or 8
+
         if questVisible then
+            if not QuestTitleMatchesMob(questTitleText, LockedStage[3]) then
+                SetStatus("Abandoning outdated quest...")
+                pcall(function()
+                    CommF:InvokeServer("AbandonQuest")
+                end)
+                task.wait(0.25)
+                UIWasConfirmedVisible = false
+                SetProgressText("Taking Quest...")
+                QuestState = "TAKING_QUEST"
+                return
+            end
+
             UIWasConfirmedVisible = true
             SetProgressText(string.format("%s (%d/%d)", LockedStage[3], QuestCurrentCount, QuestRequiredCount))
             QuestState = "FARMING"
@@ -1699,13 +2712,22 @@ local function Step()
 
     TargetLabel.Text = "Target: " .. LockedStage[3]
 
+    local questVisible, questTitleText, curKills, reqKills, parsedFromUI = ReadQuestProgress(LockedStage)
+
     if QuestState == "TAKING_QUEST" then
         if questVisible then
-            UIWasConfirmedVisible = true
-            QuestCurrentCount = curKills or 0
-            QuestRequiredCount = reqKills or LockedStage[10] or 8
-            QuestState = "FARMING"
-            return
+            if QuestTitleMatchesMob(questTitleText, LockedStage[3]) then
+                UIWasConfirmedVisible = true
+                QuestCurrentCount = curKills or 0
+                QuestRequiredCount = (parsedFromUI and reqKills) or LockedStage[10] or 8
+                QuestState = "FARMING"
+                return
+            else
+                pcall(function()
+                    CommF:InvokeServer("AbandonQuest")
+                end)
+                task.wait(0.2)
+            end
         end
 
         if not EnsureIsland(LockedStage) then
@@ -1713,11 +2735,13 @@ local function Step()
         end
 
         SetStatus("Lv " .. level .. " | Moving to Quest NPC: " .. LockedStage[4])
-        local questNPCCF = SafeUprightCF(LockedStage[6].Position)
+        local questNPCCF = ResolveQuestNPCCF(LockedStage)
         local moved = MoveTo(questNPCCF)
         if not moved then
             return
         end
+
+        questNPCCF = ResolveQuestNPCCF(LockedStage)
 
         char, hum, root = GetCharacter()
         if not root then return end
@@ -1741,12 +2765,10 @@ local function Step()
     end
 
     if QuestState == "VERIFYING_QUEST" then
-        questVisible, _, curKills, reqKills = ReadQuestProgress(LockedStage)
-
         if questVisible then
             UIWasConfirmedVisible = true
             QuestCurrentCount = curKills or 0
-            QuestRequiredCount = reqKills or LockedStage[10] or 8
+            QuestRequiredCount = (parsedFromUI and reqKills) or LockedStage[10] or 8
             CurrentMob = nil
 
             SetProgressText(string.format("%s (%d/%d)", LockedStage[3], QuestCurrentCount, QuestRequiredCount))
@@ -1772,17 +2794,16 @@ local function Step()
     end
 
     if QuestState == "FARMING" then
-        questVisible, _, curKills, reqKills = ReadQuestProgress(LockedStage)
-
         if questVisible then
             UIWasConfirmedVisible = true
             QuestCurrentCount = math.max(curKills or 0, LocalKillCount)
-            if reqKills and reqKills > 0 then
+            if parsedFromUI and reqKills and reqKills > 0 then
                 QuestRequiredCount = reqKills
             end
         else
             if UIWasConfirmedVisible then
                 BringAnchorPos = nil
+                BringTargetName = nil
                 QuestCompletionStartedAt = os.clock()
                 QuestState = "VERIFYING_COMPLETION"
                 SetStatus("Quest completed! Verifying...")
@@ -1796,6 +2817,7 @@ local function Step()
 
             if QuestCurrentCount >= QuestRequiredCount then
                 BringAnchorPos = nil
+                BringTargetName = nil
                 QuestCompletionStartedAt = os.clock()
                 QuestState = "VERIFYING_COMPLETION"
                 SetStatus("All target NPCs defeated! Completing...")
@@ -1817,8 +2839,6 @@ local function Step()
     end
 
     if QuestState == "VERIFYING_COMPLETION" then
-        questVisible, _, curKills, reqKills = ReadQuestProgress(LockedStage)
-
         if UIWasConfirmedVisible and questVisible then
             QuestCurrentCount = curKills or QuestCurrentCount
             QuestState = "FARMING"
@@ -1844,7 +2864,8 @@ task.spawn(function()
         local interval = Config.FastAttack and Config.AttackInterval or 0.25
         task.wait(interval)
 
-        if Running and (QuestState == "FARMING" or QuestState == "SEA2_QUEST") and CurrentMob and CurrentMob.Parent then
+        local activeCombatState = (QuestState == "FARMING" or QuestState == "SEA2_QUEST" or QuestState == "SEA3_QUEST")
+        if Running and activeCombatState and CurrentMob and CurrentMob.Parent then
             pcall(function()
                 local char, hum, root = GetCharacter()
                 local mobHum = CurrentMob:FindFirstChildOfClass("Humanoid")
@@ -1865,17 +2886,16 @@ end)
 
 local function SetRunning(state)
     Running = state
-    UpdateStatusDots()
-
-    Toggle.Text = state and "STOP AUTO FARM" or "START AUTO FARM"
-    Toggle.BackgroundColor3 = state and Theme.Green or Theme.Red
+    SyncToggleVisuals()
 
     if not state then
         CancelMove()
         DisableStabilizer()
         BringAnchorPos = nil
+        BringTargetName = nil
         SetStatus("Stopped")
     else
+        InvalidateSeaProgressCache()
         ResetQuestFSM()
         SetStatus("Restarting...")
     end
@@ -1901,10 +2921,11 @@ BringMobBtn.MouseButton1Click:Connect(function()
     BringMobBtn.BackgroundColor3 = Config.BringMob and Theme.Green or Theme.MutedBtn
 end)
 
-AutoSea2Btn.MouseButton1Click:Connect(function()
-    Config.AutoSea2 = not Config.AutoSea2
-    AutoSea2Btn.Text = Config.AutoSea2 and "Auto Sea 2: ON" or "Auto Sea 2: OFF"
-    AutoSea2Btn.BackgroundColor3 = Config.AutoSea2 and Theme.Green or Theme.MutedBtn
+AutoNextSeaBtn.MouseButton1Click:Connect(function()
+    Config.AutoNextSea = not Config.AutoNextSea
+    AutoNextSeaBtn.Text = GetNextSeaBtnText()
+    AutoNextSeaBtn.BackgroundColor3 = Config.AutoNextSea and Theme.Green or Theme.MutedBtn
+    InvalidateSeaProgressCache()
 end)
 
 RedeemBtn.MouseButton1Click:Connect(function()
@@ -1928,9 +2949,11 @@ Header.InputBegan:Connect(function(input)
         panelDragStart = input.Position
         panelStartPos = Main.Position
 
-        input.Changed:Connect(function()
+        local endConn
+        endConn = input.Changed:Connect(function()
             if input.UserInputState == Enum.UserInputState.End then
                 draggingPanel = false
+                if endConn then endConn:Disconnect() end
             end
         end)
     end
@@ -1945,9 +2968,11 @@ FloatingBtn.InputBegan:Connect(function(input)
         floatDragStart = input.Position
         floatStartPos = FloatingBtn.Position
 
-        input.Changed:Connect(function()
+        local endConn
+        endConn = input.Changed:Connect(function()
             if input.UserInputState == Enum.UserInputState.End then
                 draggingFloat = false
+                if endConn then endConn:Disconnect() end
             end
         end)
     end
@@ -2005,6 +3030,12 @@ end)
 
 -- ================= CLEANUP =================
 
+local function DisconnectInputListeners()
+    if UISInputChangedConn then UISInputChangedConn:Disconnect(); UISInputChangedConn = nil end
+    if UISInputBeganConn then UISInputBeganConn:Disconnect(); UISInputBeganConn = nil end
+    if IdledConn then IdledConn:Disconnect(); IdledConn = nil end
+end
+
 env.BFAutoFarmStop = function()
     Alive = false
     Running = false
@@ -2012,10 +3043,7 @@ env.BFAutoFarmStop = function()
     CancelMove()
     DisableStabilizer()
     StopBackgroundServices()
-
-    if UISInputChangedConn then UISInputChangedConn:Disconnect(); UISInputChangedConn = nil end
-    if UISInputBeganConn then UISInputBeganConn:Disconnect(); UISInputBeganConn = nil end
-    if IdledConn then IdledConn:Disconnect(); IdledConn = nil end
+    DisconnectInputListeners()
 
     if GUI then
         GUI:Destroy()
@@ -2024,9 +3052,13 @@ end
 
 -- ================= INITIALIZATION =================
 
-if game.PlaceId ~= 2753915549 then
-    SetStatus("First Sea only (PlaceId 2753915549)")
-    warn("[TineHub] Wrong sea")
+if CurrentSea == 0 then
+    Running = false
+    Alive = false
+    SyncToggleVisuals()
+    SetStatus("Unsupported PlaceId (Sea 1, 2 & 3 only)")
+    DisconnectInputListeners()
+    warn("[TineHub] Unsupported PlaceId:", game.PlaceId)
     return
 end
 
@@ -2039,7 +3071,11 @@ CommF = Remotes and Remotes:WaitForChild("CommF_", 30)
 RedeemRemote = Remotes and Remotes:FindFirstChild("Redeem")
 
 if not CommF then
+    Running = false
+    Alive = false
+    SyncToggleVisuals()
     SetStatus("Remote CommF_ unavailable")
+    DisconnectInputListeners()
     return
 end
 
@@ -2053,12 +3089,16 @@ local Data = LP:WaitForChild("Data", 30)
 local LevelValue = Data and Data:WaitForChild("Level", 30)
 
 if not LevelValue then
+    Running = false
+    Alive = false
+    SyncToggleVisuals()
     SetStatus("Level data unavailable")
+    DisconnectInputListeners()
     return
 end
 
 StartBackgroundServices()
-SetStatus("Ready")
+SetStatus(string.format("Ready (Sea %d)", CurrentSea))
 
 -- ================= MAIN LOOP =================
 
@@ -2076,4 +3116,4 @@ task.spawn(function()
     end
 end)
 
-print("[TineHub] First Sea 1-700 + Auto Sea 2 + Redeem Codes loaded")
+print(string.format("[TineHub] Auto Farm v5 Audited loaded (Sea %d | 1-2800 + Auto Sea 2/3 + Redeem Codes)", CurrentSea))
