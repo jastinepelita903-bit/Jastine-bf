@@ -1,5 +1,5 @@
 --[[
-    TINE HUB - BLOX FRUITS AUTO LEVEL (SEA 1, SEA 2 & SEA 3: LV 1-2800) [V12 HEARTBEAT STEPPER + SKYLANDS LV450 FIX]
+    TINE HUB - BLOX FRUITS AUTO LEVEL (SEA 1, SEA 2 & SEA 3: LV 1-2800) [V12.1 SKYLANDS FULL ANTI-STUCK & QUEST FIX]
     Single File | < 25 Top-Level Locals (Fixes Luau 200-Local Limit) | Pure-ASCII String Safety
     Modern Glass UI with Animated Switches | Weapon (Melee/Sword) | Auto Stats (Melee/Sword/OFF)
     Fishman Whirlpool Entry & Lv450 Auto-Respawn | Skylands Lv450 Anti-Stuck | Network-Owner BringMob
@@ -50,8 +50,8 @@ local Config = {
     AutoStatsMode = "Melee",   -- "Melee" / "Sword" / "OFF"
     MaxStatLevel = 2800,
 
-    TweenSpeed = 275,          -- Safe cruise speed anti-rubberband Blox Fruits (Heartbeat Stepper)
-    SkyEntranceCooldown = 4.0, -- Cooldown portal Skylands Upper Entrance (Lv 450)
+    TweenSpeed = 245,          -- Safe cruise speed anti-rubberband Blox Fruits (Heartbeat Stepper)
+    SkyEntranceCooldown = 4.0, -- Cooldown portal Skylands Lower/Upper Entrance
 
     HoverHeight = 16,
     HoverMin = 5,
@@ -76,8 +76,9 @@ local Config = {
     SimRadiusInterval = 1.0,
     QuestProgressPollTTL = 1.5,
 
-    QuestSettleDelay = 0.12,
-    QuestVerifyWindow = 0.90,
+    QuestSettleDelay = 0.18,
+    QuestVerifyWindow = 1.40,
+    MaxQuestTakeRetries = 3,
     QuestCompleteDelay = 0.12,
     NoMobRecoveryTime = 6.5,
     MoveStallInterval = 0.65,
@@ -179,6 +180,7 @@ local State = {
 
     QuestVerifyDeadline = 0,
     QuestVerifyRetried = false,
+    QuestTakeFailures = 0,
     QuestCompletionStartedAt = 0,
     LastMobSeenAt = 0,
     SpawnPatrolIndex = 1,
@@ -893,8 +895,11 @@ function Core.EnableStabilizer(root)
     if not root or not root.Parent then return end
     local char = root.Parent
     local hum = char and char:FindFirstChildOfClass("Humanoid")
-    if hum and hum.Sit then
-        pcall(function() hum.Sit = false end)
+    if hum then
+        pcall(function()
+            if hum.Sit then hum.Sit = false end
+            if hum.PlatformStand then hum.PlatformStand = false end
+        end)
     end
     if not State.StabilizerBV or State.StabilizerBV.Parent ~= root then
         if State.StabilizerBV then
@@ -992,7 +997,7 @@ function Core.MoveTo(targetCF, cancelCheck, statusLabel)
         return true
     end
 
-    if startDist > 250 then
+    if startDist > 200 then
         Core.RequestStreamNear(targetPos)
     end
 
@@ -1001,11 +1006,12 @@ function Core.MoveTo(targetCF, cancelCheck, statusLabel)
 
     local speed = Config.TweenSpeed
     local rubberbandHits = 0
+    local stallHits = 0
     local lastUiAt = 0
     local prevPos = root.Position
     local stallCheckAt = os.clock()
     local stallCheckDist = startDist
-    local maxDuration = math.clamp((startDist / 160) + 12, 8, 90)
+    local maxDuration = math.clamp((startDist / 135) + 15, 10, 95)
     local moveDeadline = os.clock() + maxDuration
 
     while State.Alive and State.Running and State.MoveActive do
@@ -1038,24 +1044,38 @@ function Core.MoveTo(targetCF, cancelCheck, statusLabel)
             return true
         end
 
-        -- Deteksi jika server menarik balik posisi (rubberband > 30 studs menjauh dari target)
-        local expectedStep = speed * math.clamp(dt, 0.005, 0.08)
-        local jumpedBack = (curPos - prevPos).Magnitude > (expectedStep + 35) and dist > stallCheckDist
+        -- Deteksi jika server menarik balik posisi (rubberband) dan biarkan posisi server settle sejenak
+        local clampedDt = math.clamp(dt, 0.005, 0.05)
+        local expectedStep = speed * clampedDt
+        local jumpedBack = (curPos - prevPos).Magnitude > (expectedStep + 35) and dist > (stallCheckDist - 5)
         if jumpedBack then
             rubberbandHits += 1
-            speed = math.max(195, speed - 30)
-            stallCheckAt = now
-            stallCheckDist = dist
-            if rubberbandHits >= 4 then
+            speed = math.max(150, speed - 35)
+            task.wait(0.18)
+            local _, _, postRoot = Core.GetCharacter()
+            if not postRoot or postRoot ~= root then
                 State.MoveActive = false
                 return false
             end
+            prevPos = postRoot.Position
+            stallCheckAt = os.clock()
+            stallCheckDist = (targetPos - prevPos).Magnitude
+            if rubberbandHits >= 6 then
+                State.MoveActive = false
+                return false
+            end
+            continue
         end
 
         local isPaused = false
         pcall(function() isPaused = LP.GameplayPaused end)
         if not isPaused then
-            local stepLen = math.min(dist, speed * math.clamp(dt, 0.005, 0.05))
+            -- Perlambat sedikit saat menanjak/menurun curam (Skylands) agar tidak memicu anti-cheat
+            local effectiveSpeed = speed
+            if math.abs(delta.Y) > 120 and (math.abs(delta.Y) / dist) > 0.45 then
+                effectiveSpeed = math.min(speed, 215)
+            end
+            local stepLen = math.min(dist, effectiveSpeed * clampedDt)
             local nextPos = curPos + (delta / dist) * stepLen
             curRoot.CFrame = Core.SafeUprightCF(nextPos)
             prevPos = nextPos
@@ -1065,19 +1085,28 @@ function Core.MoveTo(targetCF, cancelCheck, statusLabel)
                 UI.SetStatus(string.format("%s (%dm)", statusLabel, math.floor(dist)))
             end
 
-            if (now - stallCheckAt) >= 1.2 then
+            if (now - stallCheckAt) >= 1.35 then
                 local progressed = stallCheckDist - dist
-                if progressed < 12 and dist > 18 then
-                    -- Turunkan speed agar tidak kena anti-cheat, jika masih stall keluar untuk trigger portal/recovery
-                    if speed > 205 then
-                        speed = math.max(195, speed - 40)
+                if progressed < 10 and dist > 18 then
+                    stallHits += 1
+                    if speed > 155 then
+                        speed = math.max(145, speed - 35)
+                        -- Nudge tipis ke atas jika tersangkut dinding/awan Skylands
+                        pcall(function()
+                            curRoot.CFrame = Core.SafeUprightCF(curRoot.Position + Vector3.new(0, 6, 0))
+                        end)
+                        prevPos = curRoot.Position
                         stallCheckAt = now
-                        stallCheckDist = dist
-                    else
+                        stallCheckDist = (targetPos - prevPos).Magnitude
+                    elseif stallHits >= 2 then
                         State.MoveActive = false
                         return false
+                    else
+                        stallCheckAt = now
+                        stallCheckDist = dist
                     end
                 else
+                    stallHits = 0
                     stallCheckAt = now
                     stallCheckDist = dist
                 end
@@ -1086,7 +1115,6 @@ function Core.MoveTo(targetCF, cancelCheck, statusLabel)
             stallCheckAt = now
             stallCheckDist = dist
         end
-
     end
 
     State.MoveActive = false
@@ -1251,15 +1279,15 @@ function Core.ResolveQuestNPCCF(stage)
             if pos then
                 local dy = math.abs(pos.Y - refPos.Y)
                 local dist = (pos - refPos).Magnitude
-                if dy <= 1000 and dist <= 1800 then
+                if dy <= 450 and dist <= 1200 then
                     local nLow = string.lower(npc.Name)
                     if targetLow and nLow == targetLow then
                         if dist < bestExactDist then
                             bestExactDist = dist
                             bestExactPos = pos
                         end
-                    elseif targetLow and (string.find(nLow, targetLow, 1, true) or string.find(nLow, "quest", 1, true)) then
-                        if dist <= 550 and dist < bestFuzzyDist then
+                    elseif targetLow and string.find(nLow, targetLow, 1, true) then
+                        if dist <= 450 and dist < bestFuzzyDist then
                             bestFuzzyDist = dist
                             bestFuzzyPos = pos
                         end
@@ -1562,15 +1590,14 @@ function Core.GetSpawnNodes(stage)
     table.insert(nodes, Core.SafeUprightCF(refPos + Vector3.new(0, Config.HoverHeight + 5, 0)))
 
     if liveFound == 0 then
-        local npcCF, foundLiveNpc = Core.ResolveQuestNPCCF(stage)
-        local center = foundLiveNpc and npcCF.Position or refPos
+        Core.RequestStreamNear(refPos)
         for _, off in ipairs({
             Vector3.new(55, Config.HoverHeight + 6, 0),
             Vector3.new(-55, Config.HoverHeight + 6, 0),
             Vector3.new(0, Config.HoverHeight + 6, 55),
             Vector3.new(0, Config.HoverHeight + 6, -55),
         }) do
-            table.insert(nodes, Core.SafeUprightCF(center + off))
+            table.insert(nodes, Core.SafeUprightCF(refPos + off))
         end
         return nodes
     end
@@ -1591,14 +1618,43 @@ function Core.IsGuiHierarchyVisible(guiObj)
     return true
 end
 
+function Core.HasQuestFrameText(qFrame)
+    if not qFrame then return false end
+    local container = qFrame:FindFirstChild("Container")
+    local questTitle = container and container:FindFirstChild("QuestTitle")
+    local titleLabel = questTitle and questTitle:FindFirstChild("Title")
+    if titleLabel and titleLabel:IsA("TextLabel") then
+        local txt = titleLabel.Text or ""
+        if string.match(txt, "%S") then return true end
+    end
+    for _, desc in ipairs(qFrame:GetDescendants()) do
+        if desc:IsA("TextLabel") and desc.Visible then
+            local txt = desc.Text or ""
+            if string.match(txt, "%d+%s*/%s*%d+") then
+                return true
+            end
+        end
+    end
+    return false
+end
+
 function Core.FindActiveQuestFrame()
     local playerGui = LP:FindFirstChild("PlayerGui")
     if not playerGui then return nil end
 
+    -- Prioritas utama: UI Quest resmi Blox Fruits (PlayerGui.Main.Quest)
+    local mainGui = playerGui:FindFirstChild("Main")
+    if mainGui and mainGui:IsA("ScreenGui") and mainGui.Enabled then
+        local mainQ = mainGui:FindFirstChild("Quest")
+        if mainQ and mainQ:IsA("GuiObject") and Core.IsGuiHierarchyVisible(mainQ) and Core.HasQuestFrameText(mainQ) then
+            return mainQ
+        end
+    end
+
     for _, child in ipairs(playerGui:GetChildren()) do
-        if child:IsA("ScreenGui") and child.Name ~= "TineHub_AutoFarm" and child.Enabled then
+        if child:IsA("ScreenGui") and child.Name ~= "TineHub_AutoFarm" and child.Name ~= "Main" and child.Enabled then
             local q = child:FindFirstChild("Quest") or child:FindFirstChild("Quest", true)
-            if q and q:IsA("GuiObject") and Core.IsGuiHierarchyVisible(q) then
+            if q and q:IsA("GuiObject") and Core.IsGuiHierarchyVisible(q) and Core.HasQuestFrameText(q) then
                 return q
             end
         end
@@ -1671,7 +1727,7 @@ function Core.ReadQuestProgress(stage)
 end
 
 function Core.QuestTitleMatchesMob(questTitleText, mobName)
-    if not questTitleText or questTitleText == "" or not mobName then return true end
+    if not questTitleText or questTitleText == "" or not mobName then return false end
     local titleLow = Core.NormalizeMobText(questTitleText)
     local mobLow = Core.NormalizeMobText(mobName)
     if string.find(titleLow, mobLow, 1, true) then return true end
@@ -1715,6 +1771,7 @@ function Core.ResetQuestFSM()
     State.EngagedMobs = {}
     State.QuestVerifyDeadline = 0
     State.QuestVerifyRetried = false
+    State.QuestTakeFailures = 0
     State.QuestCompletionStartedAt = 0
     State.LastMobSeenAt = os.clock()
     UI.SetProgressText("None (0/0)")
@@ -2094,7 +2151,7 @@ function Core.FightSingleTarget(targetName, waitCF, allowBring, statusPrefix, ch
         State.TargetTrack.resyncTried = false
     end
 
-    local activeHover = State.TargetTrack.resyncTried and math.min(Config.HoverHeight, 12) or Config.HoverHeight
+    local activeHover = State.TargetTrack.resyncTried and math.min(Config.HoverHeight, 8) or Config.HoverHeight
     local mobPos = mobRoot.Position
     local hoverPos = Vector3.new(mobPos.X, mobPos.Y + activeHover, mobPos.Z)
 
@@ -2150,6 +2207,14 @@ function Core.FightSingleTarget(targetName, waitCF, allowBring, statusPrefix, ch
     Core.EnableStabilizer(root)
 
     local latestPos = mobRoot.Position
+    local lockPos = Vector3.new(latestPos.X, latestPos.Y + activeHover, latestPos.Z)
+    if (root.Position - lockPos).Magnitude > 38 then
+        -- Jangan snap teleport jarak jauh (memicu rubberband anti-cheat), biarkan step berikutnya MoveTo halus
+        State.BringTargetName = nil
+        State.BringAnchorPos = nil
+        return false
+    end
+
     if allowBring and not Core.IsMobNoBring(mob) then
         State.BringTargetName = targetName
         State.BringAnchorPos = latestPos
@@ -2158,7 +2223,7 @@ function Core.FightSingleTarget(targetName, waitCF, allowBring, statusPrefix, ch
         State.BringAnchorPos = nil
     end
 
-    local lockCF = Core.SafeUprightCF(Vector3.new(latestPos.X, latestPos.Y + activeHover, latestPos.Z))
+    local lockCF = Core.SafeUprightCF(lockPos)
     if Core.IsValidCFrame(lockCF) then root.CFrame = lockCF end
 
     if weapon then
@@ -2191,17 +2256,21 @@ function Core.FindNearbyPortalPart(centerPos, maxDist)
     if not map then return nil end
 
     local candidates = {}
-    for _, name in ipairs({ "TeleportSpawn", "Whirlpool", "Fishman", "Underwater City" }) do
+    for _, name in ipairs({ "TeleportSpawn", "Whirlpool", "Fishman", "Underwater City", "SkyArea1", "SkyArea2", "Skylands", "Sky" }) do
         local c = map:FindFirstChild(name)
         if c then table.insert(candidates, c) end
     end
 
-    local function Scan(container)
+    local function Scan(container, requireKeyword)
         for _, desc in ipairs(container:GetDescendants()) do
             if desc:IsA("BasePart") then
                 local hasTouch = desc:FindFirstChildOfClass("TouchTransmitter") ~= nil
                 local nLow = string.lower(desc.Name)
-                if hasTouch or string.find(nLow, "entrance", 1, true) or string.find(nLow, "whirlpool", 1, true) or string.find(nLow, "portal", 1, true) then
+                local hasKeyword = string.find(nLow, "entrance", 1, true)
+                    or string.find(nLow, "whirlpool", 1, true)
+                    or string.find(nLow, "portal", 1, true)
+                    or string.find(nLow, "teleport", 1, true)
+                if (requireKeyword and hasKeyword) or ((not requireKeyword) and (hasTouch or hasKeyword)) then
                     local d = (desc.Position - centerPos).Magnitude
                     if d < bestDist then
                         bestDist = d
@@ -2212,8 +2281,8 @@ function Core.FindNearbyPortalPart(centerPos, maxDist)
         end
     end
 
-    for _, c in ipairs(candidates) do Scan(c) end
-    if not bestPart then Scan(map) end
+    for _, c in ipairs(candidates) do Scan(c, false) end
+    if not bestPart then Scan(map, true) end
     return bestPart
 end
 
@@ -2364,26 +2433,77 @@ function Core.EnsureIsland(stage)
     if State.CurrentSea == 1 and stage[6].Position.X > Config.Sea1Portals.FishmanXThreshold then
         return Core.EnterFishmanWhirlpool()
     end
-    -- Sea 1: Keluar cepat dari Upper Skylands (Y > 4000) saat pindah ke pulau lain
+    -- Sea 1: Keluar cepat dari Upper Skylands (Y > 4000) saat pindah ke pulau bawah / Lower Skylands
     if State.CurrentSea == 1 and root.Position.Y > 4000 and stage[6].Position.Y < 2000 then
         UI.SetStatus("Exiting Upper Skylands...")
         pcall(function() State.CommF:InvokeServer("requestEntrance", Config.Sea1Portals.SkyUpperOutVec) end)
-        task.wait(0.45)
+        task.wait(0.55)
         _, _, root = Core.GetCharacter()
         if not root then return false end
     end
 
-    -- Sea 1 Lv 450-474 (God's Guard / SkyExp1Quest 1): Gunakan portal resmi Skylands Temple (Y=872.5, hanya 305 studs dari Mole!)
-    if State.CurrentSea == 1 and stage[4] == "SkyExp1Quest" and stage[5] == 1 then
-        local distToMole = (root.Position - stage[6].Position).Magnitude
-        if (distToMole > 750 or root.Position.Y < 680) and os.clock() >= State.NextSkyEntranceAt then
+    -- Sea 1 Lower Skylands (Lv 150-189 SkyQuest & Lv 450-474 God's Guard): Warp via portal resmi Temple (Y=872.5)
+    local isLowerSky = (State.CurrentSea == 1) and (
+        stage[4] == "SkyQuest" or (stage[4] == "SkyExp1Quest" and stage[5] == 1)
+    )
+    if isLowerSky then
+        local distToNpc = (root.Position - stage[6].Position).Magnitude
+        local needWarp = (distToNpc > 950) or (root.Position.Y < 240)
+        if needWarp and os.clock() >= State.NextSkyEntranceAt then
             State.NextSkyEntranceAt = os.clock() + Config.SkyEntranceCooldown
-            UI.SetStatus("Skylands: Teleporting to Temple Entrance...")
+            UI.SetStatus("Skylands: Warping to Temple Entrance...")
             pcall(function() State.CommF:InvokeServer("requestEntrance", Config.Sea1Portals.SkyUpperOutVec) end)
-            task.wait(0.55)
+            Core.RequestStreamNear(stage[6].Position)
+            Core.RequestStreamNear(stage[7].Position)
+            task.wait(0.6)
             _, _, root = Core.GetCharacter()
             if not root then return false end
         end
+    end
+
+    -- Sea 1 Upper Skylands (Lv 475-624 Shanda / Royal Squad / Royal Soldier, Y > 4000)
+    local isUpperSky = (State.CurrentSea == 1) and (stage[6].Position.Y > 4000)
+    if isUpperSky then
+        if root.Position.Y > 4000 then
+            return true
+        end
+        if os.clock() >= State.NextSkyEntranceAt then
+            State.NextSkyEntranceAt = os.clock() + Config.SkyEntranceCooldown
+            UI.SetStatus("Skylands: Entering Upper Skylands...")
+            pcall(function() State.CommF:InvokeServer("requestEntrance", Config.Sea1Portals.SkyUpperInVec) end)
+            Core.RequestStreamNear(stage[6].Position)
+            Core.RequestStreamNear(stage[7].Position)
+            task.wait(0.6)
+            _, _, root = Core.GetCharacter()
+            if not root then return false end
+            if root.Position.Y > 4000 then return true end
+        end
+        -- Jika requestEntrance langsung belum tembus, warp ke Temple bawah dulu lalu sentuh portal Upper
+        if (root.Position - Config.Sea1Portals.SkyFromCF.Position).Magnitude > 450 then
+            UI.SetStatus("Skylands: Warping to Lower Temple...")
+            pcall(function() State.CommF:InvokeServer("requestEntrance", Config.Sea1Portals.SkyUpperOutVec) end)
+            task.wait(0.6)
+            _, _, root = Core.GetCharacter()
+            if not root then return false end
+        end
+        if (root.Position - Config.Sea1Portals.SkyFromCF.Position).Magnitude > 60 then
+            if not Core.MoveTo(Config.Sea1Portals.SkyFromCF, function()
+                local _, _, r = Core.GetCharacter()
+                return not State.Running or not State.Alive or (r and r.Position.Y > 4000)
+            end, "Moving to Sky Portal") then
+                local _, _, chk = Core.GetCharacter()
+                return chk ~= nil and chk.Position.Y > 4000
+            end
+        end
+        _, _, root = Core.GetCharacter()
+        if not root then return false end
+        if root.Position.Y > 4000 then return true end
+        pcall(function() State.CommF:InvokeServer("requestEntrance", Config.Sea1Portals.SkyUpperInVec) end)
+        local skyPortal = Core.FindNearbyPortalPart(Config.Sea1Portals.SkyFromCF.Position, 95)
+        if skyPortal then Core.TouchPartReliable(root, skyPortal) end
+        task.wait(0.65)
+        _, _, root = Core.GetCharacter()
+        return root ~= nil and root.Position.Y > 4000
     end
 
     if State.CurrentSea == 2 and root.Position.Z > 20000 and stage[6].Position.Z < 20000 then
@@ -2823,7 +2943,7 @@ function Core.FarmStageMobs(stage, level, char, hum, root)
         State.TargetTrack.resyncTried = false
     end
 
-    local activeHover = State.TargetTrack.resyncTried and math.min(Config.HoverHeight, 12) or Config.HoverHeight
+    local activeHover = State.TargetTrack.resyncTried and math.min(Config.HoverHeight, 8) or Config.HoverHeight
     local mobPos = mobRoot.Position
     local hoverPos = Vector3.new(mobPos.X, mobPos.Y + activeHover, mobPos.Z)
 
@@ -2874,6 +2994,14 @@ function Core.FarmStageMobs(stage, level, char, hum, root)
     Core.EnableStabilizer(root)
 
     local latestPos = mobRoot.Position
+    local lockPos = Vector3.new(latestPos.X, latestPos.Y + activeHover, latestPos.Z)
+    if (root.Position - lockPos).Magnitude > 38 then
+        -- Hindari instant teleport jarak jauh yang memicu rubberband anti-cheat di Skylands
+        State.BringAnchorPos = nil
+        State.BringTargetName = nil
+        return
+    end
+
     if not Core.IsMobNoBring(mob) then
         State.BringTargetName = stage[3]
         State.BringAnchorPos = latestPos
@@ -2881,7 +3009,7 @@ function Core.FarmStageMobs(stage, level, char, hum, root)
         State.BringAnchorPos = nil
     end
 
-    local lockCF = Core.SafeUprightCF(Vector3.new(latestPos.X, latestPos.Y + activeHover, latestPos.Z))
+    local lockCF = Core.SafeUprightCF(lockPos)
     if Core.IsValidCFrame(lockCF) then root.CFrame = lockCF end
 
     if weapon then
@@ -3004,27 +3132,28 @@ function Core.Step()
         if not root then return end
 
         if not moved and (root.Position - npcCF.Position).Magnitude > 28 then
-            -- Emergency Skylands Entrance recovery jika rubberband saat terbang ke Mole (Lv 450)
-            if State.CurrentSea == 1 and stage[4] == "SkyExp1Quest" and stage[5] == 1 and os.clock() >= State.NextSkyEntranceAt then
+            -- Emergency Skylands Entrance recovery jika rubberband saat terbang ke NPC Skylands
+            if State.CurrentSea == 1 and (stage[4] == "SkyQuest" or stage[4] == "SkyExp1Quest" or stage[4] == "SkyExp2Quest") and os.clock() >= State.NextSkyEntranceAt then
                 State.NextSkyEntranceAt = os.clock() + Config.SkyEntranceCooldown
-                UI.SetStatus("Skylands Recovery: Teleporting to Temple...")
-                pcall(function() State.CommF:InvokeServer("requestEntrance", Config.Sea1Portals.SkyUpperOutVec) end)
-                task.wait(0.55)
+                local targetPortal = (stage[6].Position.Y > 4000) and Config.Sea1Portals.SkyUpperInVec or Config.Sea1Portals.SkyUpperOutVec
+                UI.SetStatus("Skylands Recovery: Warping to Portal...")
+                pcall(function() State.CommF:InvokeServer("requestEntrance", targetPortal) end)
+                task.wait(0.6)
             end
             return
         end
 
-        if not isLive then task.wait(0.2) end
+        if not isLive then task.wait(0.25) end
         npcCF, isLive = Core.ResolveQuestNPCCF(stage)
         char, hum, root = Core.GetCharacter()
         if not root then return end
 
-        local standCF = Core.SafeUprightCF(npcCF.Position + Vector3.new(0, 2.5, 2.5))
+        local standCF = Core.SafeUprightCF(npcCF.Position + Vector3.new(0, 3.0, 0))
         local remDist = (root.Position - standCF.Position).Magnitude
-        if remDist > 26 then
+        if remDist > 24 then
             if not Core.MoveTo(standCF, nil, npcLabel) then
                 char, hum, root = Core.GetCharacter()
-                if not root or (root.Position - npcCF.Position).Magnitude > 30 then
+                if not root or (root.Position - npcCF.Position).Magnitude > 32 then
                     return
                 end
             end
@@ -3035,6 +3164,7 @@ function Core.Step()
         end
 
         Core.EnableStabilizer(root)
+        Core.RequestStreamNear(stage[7].Position)
         task.wait(Config.QuestSettleDelay)
 
         UI.SetStatus("Taking Quest: " .. stage[3])
@@ -3051,8 +3181,9 @@ function Core.Step()
     end
 
     if State.QuestState == "VERIFYING_QUEST" then
-        if qVis then
+        if qVis and Core.QuestTitleMatchesMob(qTitle, stage[3]) then
             State.UIWasConfirmedVisible = true
+            State.QuestTakeFailures = 0
             if hasCur then State.LocalKillCount = curK end
             State.QuestCurrentCount = curK or 0
             State.QuestRequiredCount = (hasReq and reqK) or stage[10] or 8
@@ -3069,12 +3200,19 @@ function Core.Step()
             local liveCF = Core.ResolveQuestNPCCF(stage)
             local _, _, curR = Core.GetCharacter()
             if curR and (curR.Position - liveCF.Position).Magnitude > 14 then
-                Core.MoveTo(Core.SafeUprightCF(liveCF.Position + Vector3.new(0, 2.5, 2.5)))
+                Core.MoveTo(Core.SafeUprightCF(liveCF.Position + Vector3.new(0, 3.0, 0)))
             end
             pcall(function() State.CommF:InvokeServer("StartQuest", stage[4], stage[5]) end)
         end
 
         if os.clock() >= State.QuestVerifyDeadline then
+            State.QuestTakeFailures += 1
+            if State.QuestTakeFailures < Config.MaxQuestTakeRetries then
+                UI.SetStatus(string.format("Quest retry (%d/%d)...", State.QuestTakeFailures, Config.MaxQuestTakeRetries))
+                State.QuestState = "TAKING_QUEST"
+                return
+            end
+            State.QuestTakeFailures = 0
             State.UIWasConfirmedVisible = false
             State.QuestCurrentCount = 0
             State.QuestRequiredCount = stage[10] or 8
