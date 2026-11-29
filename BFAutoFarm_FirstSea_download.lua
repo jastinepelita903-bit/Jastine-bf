@@ -1,5 +1,5 @@
 --[[
-    TINE HUB - BLOX FRUITS AUTO LEVEL (SEA 1, SEA 2 & SEA 3: LV 1-2800) [V11 COMPILE-FIXED + MODERN UI]
+    TINE HUB - BLOX FRUITS AUTO LEVEL (SEA 1, SEA 2 & SEA 3: LV 1-2800) [V12 HEARTBEAT STEPPER + SKYLANDS LV450 FIX]
     Single File | < 25 Top-Level Locals (Fixes Luau 200-Local Limit) | Pure-ASCII String Safety
     Modern Glass UI with Animated Switches | Weapon (Melee/Sword) | Auto Stats (Melee/Sword/OFF)
     Fishman Whirlpool Entry & Lv450 Auto-Respawn | Skylands Lv450 Anti-Stuck | Network-Owner BringMob
@@ -50,7 +50,8 @@ local Config = {
     AutoStatsMode = "Melee",   -- "Melee" / "Sword" / "OFF"
     MaxStatLevel = 2800,
 
-    TweenSpeed = 340,          -- Turunkan ke 300 jika rubberband
+    TweenSpeed = 275,          -- Safe cruise speed anti-rubberband Blox Fruits (Heartbeat Stepper)
+    SkyEntranceCooldown = 4.0, -- Cooldown portal Skylands Upper Entrance (Lv 450)
 
     HoverHeight = 16,
     HoverMin = 5,
@@ -191,6 +192,8 @@ local State = {
     NextCombatRetryAt = 0,
     NextNetResolveAt = 0,
     NextSea3ShortcutAt = 0,
+    NextSkyEntranceAt = 0,
+    MoveActive = false,
 
     ActiveTween = nil,
     StabilizerBV = nil,
@@ -406,7 +409,7 @@ function UI.Build()
     floatTxt.Font = Enum.Font.GothamBold
     floatTxt.TextSize = 11
     floatTxt.TextXAlignment = Enum.TextXAlignment.Left
-    floatTxt.Text = State.IsUIOpen and "TINE HUB  v11" or "TINE HUB  ▸"
+    floatTxt.Text = State.IsUIOpen and "TINE HUB  v12" or "TINE HUB  ▸"
     floatTxt.Parent = floatBtn
     UI.FloatText = floatTxt
 
@@ -802,7 +805,7 @@ end
 
 function UI.SetUIOpen(open)
     State.IsUIOpen = open
-    UI.FloatText.Text = open and "TINE HUB  v11" or "TINE HUB  ▸"
+    UI.FloatText.Text = open and "TINE HUB  v12" or "TINE HUB  ▸"
 
     if State.UIAnimTween then
         pcall(function() State.UIAnimTween:Cancel() end)
@@ -938,6 +941,7 @@ function Core.RestoreCharacterPhysics()
 end
 
 function Core.CancelMove()
+    State.MoveActive = false
     if State.ActiveTween then
         pcall(function() State.ActiveTween:Cancel() end)
         State.ActiveTween = nil
@@ -967,148 +971,127 @@ function Core.RequestStreamNear(pos)
     end)
 end
 
-function Core.RunTweenSegment(cleanCF, speed, cancelCheck)
-    local _, _, root = Core.GetCharacter()
-    if not root then return false, false end
-
-    Core.EnableStabilizer(root)
-    local distance = (root.Position - cleanCF.Position).Magnitude
-    if distance <= 10 then
-        Core.CancelMove()
-        root.CFrame = cleanCF
-        return true, false
-    end
-
-    Core.CancelMove()
-    local duration = distance / math.max(speed, 1)
-    local okTween, tween = pcall(function()
-        return TweenService:Create(
-            root,
-            TweenInfo.new(duration, Enum.EasingStyle.Linear),
-            { CFrame = cleanCF }
-        )
-    end)
-    if not okTween or not tween then
-        return false, false
-    end
-
-    State.ActiveTween = tween
-    tween:Play()
-
-    local lastCheckAt = os.clock()
-    local lastCheckDist = distance
-    local stalled = false
-
-    while tween.PlaybackState == Enum.PlaybackState.Playing do
-        if not State.Alive or not State.Running then
-            Core.CancelMove()
-            return false, false
-        end
-
-        local _, _, currentRoot = Core.GetCharacter()
-        if currentRoot ~= root then
-            Core.CancelMove()
-            return false, false
-        end
-
-        Core.EnableStabilizer(root)
-
-        local curDist = (root.Position - cleanCF.Position).Magnitude
-        if curDist <= 10 then
-            Core.CancelMove()
-            root.CFrame = cleanCF
-            return true, false
-        end
-
-        if cancelCheck and cancelCheck() then
-            Core.CancelMove()
-            return false, false
-        end
-
-        local now = os.clock()
-        local isPaused = false
-        pcall(function() isPaused = LP.GameplayPaused end)
-        if isPaused then
-            lastCheckAt = now
-            lastCheckDist = curDist
-        elseif (now - lastCheckAt) >= Config.MoveStallInterval then
-            local progress = lastCheckDist - curDist
-            if progress < 14 and curDist > 18 then
-                stalled = true
-                Core.CancelMove()
-                break
-            end
-            lastCheckAt = now
-            lastCheckDist = curDist
-        end
-
-        task.wait(0.03)
-    end
-
-    if State.ActiveTween == tween then
-        State.ActiveTween = nil
-    end
-
-    if stalled then
-        return false, true
-    end
-
-    local _, _, finalRoot = Core.GetCharacter()
-    local completed = (finalRoot == root) and (
-        (tween.PlaybackState == Enum.PlaybackState.Completed)
-        or ((root.Position - cleanCF.Position).Magnitude <= 15)
-    )
-    return completed, false
-end
-
-function Core.MoveTo(targetCF, cancelCheck)
+-- Audit Fix (V12): Rubberband-Proof Heartbeat Incremental CFrame Stepper
+-- Menggantikan TweenService agar saat server anti-cheat Blox Fruits menarik balik posisi (terutama di Skylands),
+-- avatar langsung lanjut meluncur halus dari posisi server aktual tanpa lonjakan teleport yang memicu stuck permanen!
+function Core.MoveTo(targetCF, cancelCheck, statusLabel)
     local _, _, root = Core.GetCharacter()
     if not root then return false end
 
-    local cleanCF = Core.SafeUprightCF(targetCF.Position)
+    local targetPos = targetCF.Position
+    local cleanCF = Core.SafeUprightCF(targetPos)
     if not Core.IsValidCFrame(cleanCF) then
         return false
     end
 
-    if (root.Position - cleanCF.Position).Magnitude > 250 then
-        Core.RequestStreamNear(cleanCF.Position)
+    local startDist = (root.Position - targetPos).Magnitude
+    if startDist <= 10 then
+        Core.CancelMove()
+        Core.EnableStabilizer(root)
+        root.CFrame = cleanCF
+        return true
     end
 
+    if startDist > 250 then
+        Core.RequestStreamNear(targetPos)
+    end
+
+    Core.CancelMove()
+    State.MoveActive = true
+
     local speed = Config.TweenSpeed
-    for attempt = 1, 3 do
-        local _, _, r = Core.GetCharacter()
-        if not r or not State.Alive or not State.Running then return false end
+    local rubberbandHits = 0
+    local lastUiAt = 0
+    local prevPos = root.Position
+    local stallCheckAt = os.clock()
+    local stallCheckDist = startDist
+    local maxDuration = math.clamp((startDist / 160) + 12, 8, 90)
+    local moveDeadline = os.clock() + maxDuration
 
-        local dy = cleanCF.Position.Y - r.Position.Y
-        local horizDist = Vector3.new(cleanCF.Position.X - r.Position.X, 0, cleanCF.Position.Z - r.Position.Z).Magnitude
+    while State.Alive and State.Running and State.MoveActive do
+        local dt = RunService.Heartbeat:Wait()
+        local now = os.clock()
+        if now >= moveDeadline then
+            break
+        end
 
-        if attempt == 1 and dy > 220 and horizDist > 300 then
-            local climbCF = Core.SafeUprightCF(Vector3.new(r.Position.X, cleanCF.Position.Y + 35, r.Position.Z))
-            local okClimb, climbStall = Core.RunTweenSegment(climbCF, speed, cancelCheck)
-            if not okClimb then
-                if cancelCheck and cancelCheck() then return false end
-                if not climbStall then return false end
-                speed = math.max(220, speed * 0.82)
-                task.wait(0.12)
+        local _, _, curRoot = Core.GetCharacter()
+        if curRoot ~= root or not curRoot then
+            State.MoveActive = false
+            return false
+        end
+
+        if cancelCheck and cancelCheck() then
+            State.MoveActive = false
+            return false
+        end
+
+        Core.EnableStabilizer(curRoot)
+
+        local curPos = curRoot.Position
+        local delta = targetPos - curPos
+        local dist = delta.Magnitude
+
+        if dist <= 10 then
+            curRoot.CFrame = cleanCF
+            State.MoveActive = false
+            return true
+        end
+
+        -- Deteksi jika server menarik balik posisi (rubberband > 30 studs menjauh dari target)
+        local expectedStep = speed * math.clamp(dt, 0.005, 0.08)
+        local jumpedBack = (curPos - prevPos).Magnitude > (expectedStep + 35) and dist > stallCheckDist
+        if jumpedBack then
+            rubberbandHits += 1
+            speed = math.max(195, speed - 30)
+            stallCheckAt = now
+            stallCheckDist = dist
+            if rubberbandHits >= 4 then
+                State.MoveActive = false
+                return false
             end
         end
 
-        local okMove, stalled = Core.RunTweenSegment(cleanCF, speed, cancelCheck)
-        if okMove then return true end
-        if cancelCheck and cancelCheck() then return false end
-        if not stalled then return false end
+        local isPaused = false
+        pcall(function() isPaused = LP.GameplayPaused end)
+        if not isPaused then
+            local stepLen = math.min(dist, speed * math.clamp(dt, 0.005, 0.05))
+            local nextPos = curPos + (delta / dist) * stepLen
+            curRoot.CFrame = Core.SafeUprightCF(nextPos)
+            prevPos = nextPos
 
-        speed = math.max(210, speed * 0.82)
-        local _, _, rRec = Core.GetCharacter()
-        if rRec then
-            local clearY = math.max(rRec.Position.Y, cleanCF.Position.Y) + 35
-            Core.RunTweenSegment(Core.SafeUprightCF(Vector3.new(rRec.Position.X, clearY, rRec.Position.Z)), speed, cancelCheck)
+            if statusLabel and (now - lastUiAt) >= 0.2 then
+                lastUiAt = now
+                UI.SetStatus(string.format("%s (%dm)", statusLabel, math.floor(dist)))
+            end
+
+            if (now - stallCheckAt) >= 1.2 then
+                local progressed = stallCheckDist - dist
+                if progressed < 12 and dist > 18 then
+                    -- Turunkan speed agar tidak kena anti-cheat, jika masih stall keluar untuk trigger portal/recovery
+                    if speed > 205 then
+                        speed = math.max(195, speed - 40)
+                        stallCheckAt = now
+                        stallCheckDist = dist
+                    else
+                        State.MoveActive = false
+                        return false
+                    end
+                else
+                    stallCheckAt = now
+                    stallCheckDist = dist
+                end
+            end
+        else
+            stallCheckAt = now
+            stallCheckDist = dist
         end
-        task.wait(0.12)
+
     end
 
+    State.MoveActive = false
     local _, _, endRoot = Core.GetCharacter()
-    return endRoot ~= nil and (endRoot.Position - cleanCF.Position).Magnitude <= 20
+    return endRoot ~= nil and (endRoot.Position - targetPos).Magnitude <= 18
 end
 
 -- ================= QUEST DATABASES (SEA 1: 1-700 | SEA 2: 700-1500 | SEA 3: 1500-2800) =================
@@ -1135,7 +1118,7 @@ local SeaDB = {
         {325, 374, "Military Spy", "MagmaQuest", 2, CFrame.new(-5313, 11, 8515), CFrame.new(-5803, 86, 8829), nil, nil, 8, "The Mayor"},
         {375, 399, "Fishman Warrior", "FishmanQuest", 1, CFrame.new(61123, 19, 1568), CFrame.new(60844, 98, 1298), Config.Sea1Portals.WhirlpoolHoverCF, Config.Sea1Portals.FishmanEntranceVec, 8, "King Neptune"},
         {400, 449, "Fishman Commando", "FishmanQuest", 2, CFrame.new(61123, 19, 1568), CFrame.new(61738, 64, 1434), Config.Sea1Portals.WhirlpoolHoverCF, Config.Sea1Portals.FishmanEntranceVec, 7, "King Neptune"},
-        {450, 474, "God's Guard", "SkyExp1Quest", 1, CFrame.new(-4722, 845, -1950), CFrame.new(-4628, 867, -1931), nil, nil, 7, "Mole"},
+        {450, 474, "God's Guard", "SkyExp1Quest", 1, CFrame.new(-4721.88867, 843.874695, -1949.96643), CFrame.new(-4628.05, 866.93, -1931.24), nil, nil, 7, "Mole"},
         {475, 524, "Shanda", "SkyExp1Quest", 2, CFrame.new(-7859, 5544, -381), CFrame.new(-7678, 5566, -497), Config.Sea1Portals.SkyFromCF, Config.Sea1Portals.SkyUpperInVec, 9, "Mole"},
         {525, 549, "Royal Squad", "SkyExp2Quest", 1, CFrame.new(-7907, 5635, -1412), CFrame.new(-7624, 5658, -1467), Config.Sea1Portals.SkyFromCF, Config.Sea1Portals.SkyUpperInVec, 8, "Sky Quest Giver 2"},
         {550, 624, "Royal Soldier", "SkyExp2Quest", 2, CFrame.new(-7907, 5635, -1412), CFrame.new(-7837, 5638, -1795), Config.Sea1Portals.SkyFromCF, Config.Sea1Portals.SkyUpperInVec, 8, "Sky Quest Giver 2"},
@@ -2381,12 +2364,26 @@ function Core.EnsureIsland(stage)
     if State.CurrentSea == 1 and stage[6].Position.X > Config.Sea1Portals.FishmanXThreshold then
         return Core.EnterFishmanWhirlpool()
     end
+    -- Sea 1: Keluar cepat dari Upper Skylands (Y > 4000) saat pindah ke pulau lain
     if State.CurrentSea == 1 and root.Position.Y > 4000 and stage[6].Position.Y < 2000 then
         UI.SetStatus("Exiting Upper Skylands...")
         pcall(function() State.CommF:InvokeServer("requestEntrance", Config.Sea1Portals.SkyUpperOutVec) end)
         task.wait(0.45)
         _, _, root = Core.GetCharacter()
         if not root then return false end
+    end
+
+    -- Sea 1 Lv 450-474 (God's Guard / SkyExp1Quest 1): Gunakan portal resmi Skylands Temple (Y=872.5, hanya 305 studs dari Mole!)
+    if State.CurrentSea == 1 and stage[4] == "SkyExp1Quest" and stage[5] == 1 then
+        local distToMole = (root.Position - stage[6].Position).Magnitude
+        if (distToMole > 750 or root.Position.Y < 680) and os.clock() >= State.NextSkyEntranceAt then
+            State.NextSkyEntranceAt = os.clock() + Config.SkyEntranceCooldown
+            UI.SetStatus("Skylands: Teleporting to Temple Entrance...")
+            pcall(function() State.CommF:InvokeServer("requestEntrance", Config.Sea1Portals.SkyUpperOutVec) end)
+            task.wait(0.55)
+            _, _, root = Core.GetCharacter()
+            if not root then return false end
+        end
     end
 
     if State.CurrentSea == 2 and root.Position.Z > 20000 and stage[6].Position.Z < 20000 then
@@ -2997,20 +2994,40 @@ function Core.Step()
 
         if not Core.EnsureIsland(stage) then return end
 
-        UI.SetStatus("Moving to NPC: " .. (stage[11] or stage[4]))
+        local npcLabel = "Moving to " .. (stage[11] or stage[4])
+        UI.SetStatus(npcLabel)
         local npcCF, isLive = Core.ResolveQuestNPCCF(stage)
         Core.RequestStreamNear(npcCF.Position)
-        if not Core.MoveTo(npcCF) then return end
+        local moved = Core.MoveTo(npcCF, nil, npcLabel)
 
-        if not isLive then task.wait(0.25) end
+        char, hum, root = Core.GetCharacter()
+        if not root then return end
+
+        if not moved and (root.Position - npcCF.Position).Magnitude > 28 then
+            -- Emergency Skylands Entrance recovery jika rubberband saat terbang ke Mole (Lv 450)
+            if State.CurrentSea == 1 and stage[4] == "SkyExp1Quest" and stage[5] == 1 and os.clock() >= State.NextSkyEntranceAt then
+                State.NextSkyEntranceAt = os.clock() + Config.SkyEntranceCooldown
+                UI.SetStatus("Skylands Recovery: Teleporting to Temple...")
+                pcall(function() State.CommF:InvokeServer("requestEntrance", Config.Sea1Portals.SkyUpperOutVec) end)
+                task.wait(0.55)
+            end
+            return
+        end
+
+        if not isLive then task.wait(0.2) end
         npcCF, isLive = Core.ResolveQuestNPCCF(stage)
         char, hum, root = Core.GetCharacter()
         if not root then return end
 
         local standCF = Core.SafeUprightCF(npcCF.Position + Vector3.new(0, 2.5, 2.5))
         local remDist = (root.Position - standCF.Position).Magnitude
-        if remDist > 22 then
-            if not Core.MoveTo(standCF) then return end
+        if remDist > 26 then
+            if not Core.MoveTo(standCF, nil, npcLabel) then
+                char, hum, root = Core.GetCharacter()
+                if not root or (root.Position - npcCF.Position).Magnitude > 30 then
+                    return
+                end
+            end
             char, hum, root = Core.GetCharacter()
             if not root then return end
         elseif remDist > 6 then
@@ -3417,4 +3434,4 @@ task.spawn(function()
     end
 end)
 
-print(string.format("[TineHub] Auto Farm v11 loaded (Sea %d | PlaceId %d | %s)", State.CurrentSea, game.PlaceId, Config.WeaponType))
+print(string.format("[TineHub] Auto Farm v12 loaded (Sea %d | PlaceId %d | %s)", State.CurrentSea, game.PlaceId, Config.WeaponType))
