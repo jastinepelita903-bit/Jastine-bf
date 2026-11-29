@@ -1,5 +1,5 @@
 --[[
-    TINE HUB - BLOX FRUITS AUTO LEVEL (SEA 1, SEA 2 & SEA 3: LV 1-2800) [V14 SMOOTH TWEEN + RELIABLE COMBAT]
+    TINE HUB - BLOX FRUITS AUTO LEVEL (SEA 1, SEA 2 & SEA 3: LV 1-2800) [V15 UPPER SKYLANDS NO-DEADLOCK FIX]
     Single File | < 25 Top-Level Locals (Bebas Limit 200 Luau) | Pure-ASCII String Safety
     Basic Lightweight UI (Ringan untuk Mobile, 0 Animasi UI)
     Zero-Jitter TweenService + 60 FPS Heartbeat Combat-Lock (Anti Patah-Patah & Anti Rubberband)
@@ -57,7 +57,7 @@ local Config = {
     StuckResyncDelay = 1.8,
     StuckSkipDelay = 4.0,
     StuckBlacklistTime = 8.0,
-    SkyPortalCooldown = 6.0,
+    SkyPortalCooldown = 25.0,
 
     FastAttack = true,
     BringMob = true,
@@ -90,7 +90,10 @@ local Config = {
         FishmanExitCF      = CFrame.new(61163.8515625, 11.6796875, 1819.7841796875),
         FishmanXThreshold  = 40000,
         AutoRespawnOnExit  = true,
-        SkyUpperInVec      = Vector3.new(-7894.61767578125, 5547.1416015625, -380.29119873046875),
+        SkyUpperInVecs     = {
+            Vector3.new(-7894.6201171875, 5545.49169921875, -380.24634619140625),
+            Vector3.new(-7894.61767578125, 5547.1416015625, -380.29119873046875),
+        },
         SkyUpperOutVec     = Vector3.new(-4607.82275390625, 872.54248046875, -1667.556884765625),
         SkyFromCF          = CFrame.new(-4607.82275390625, 872.54248046875, -1667.556884765625),
     },
@@ -385,7 +388,7 @@ function UI.Build()
     header.Parent = main
     UI.Header = header
 
-    UI.TitleLabel = MakeLabel(header, UDim2.new(1, -30, 1, 0), UDim2.new(0, 6, 0, 0), "Tine Hub v14 (" .. UI.GetSeaBadgeText() .. ")", Colors.Text, 14, true)
+    UI.TitleLabel = MakeLabel(header, UDim2.new(1, -30, 1, 0), UDim2.new(0, 6, 0, 0), "Tine Hub v15 (" .. UI.GetSeaBadgeText() .. ")", Colors.Text, 14, true)
     UI.MinBtn = MakeBtn(header, UDim2.new(0, 24, 0, 24), UDim2.new(1, -24, 0, 0), "_", Colors.Btn)
     UI.MinBtn.BorderSizePixel = 0
 
@@ -611,7 +614,7 @@ function Core.MoveTo(targetCF, cancelCheck, statusLabel, stopDist)
     local speed = Config.TweenSpeed
     local lastUiAt = 0
 
-    for attempt = 1, 3 do
+    for attempt = 1, 5 do
         local _, _, curRoot = Core.GetCharacter()
         if not curRoot or not State.Alive or not State.Running or not State.MoveActive then
             State.MoveActive = false
@@ -743,9 +746,9 @@ local SeaDB = {
         {375, 399, "Fishman Warrior", "FishmanQuest", 1, CFrame.new(61123, 19, 1568), CFrame.new(60844, 98, 1298), Config.Sea1Portals.WhirlpoolHoverCF, Config.Sea1Portals.FishmanEntranceVec, 8, "King Neptune"},
         {400, 449, "Fishman Commando", "FishmanQuest", 2, CFrame.new(61123, 19, 1568), CFrame.new(61738, 64, 1434), Config.Sea1Portals.WhirlpoolHoverCF, Config.Sea1Portals.FishmanEntranceVec, 7, "King Neptune"},
         {450, 474, "God's Guard", "SkyExp1Quest", 1, CFrame.new(-4721.88867, 843.874695, -1949.96643), CFrame.new(-4628.05, 866.93, -1931.24), nil, nil, 7, "Mole"},
-        {475, 524, "Shanda", "SkyExp1Quest", 2, CFrame.new(-7859, 5544, -381), CFrame.new(-7678, 5566, -497), Config.Sea1Portals.SkyFromCF, Config.Sea1Portals.SkyUpperInVec, 9, "Mole"},
-        {525, 549, "Royal Squad", "SkyExp2Quest", 1, CFrame.new(-7907, 5635, -1412), CFrame.new(-7624, 5658, -1467), Config.Sea1Portals.SkyFromCF, Config.Sea1Portals.SkyUpperInVec, 8, "Sky Quest Giver 2"},
-        {550, 624, "Royal Soldier", "SkyExp2Quest", 2, CFrame.new(-7907, 5635, -1412), CFrame.new(-7837, 5638, -1795), Config.Sea1Portals.SkyFromCF, Config.Sea1Portals.SkyUpperInVec, 8, "Sky Quest Giver 2"},
+        {475, 524, "Shanda", "SkyExp1Quest", 2, CFrame.new(-7859.098, 5544.19, -381.476), CFrame.new(-7678.489, 5566.403, -497.215), nil, nil, 9, "Mole"},
+        {525, 549, "Royal Squad", "SkyExp2Quest", 1, CFrame.new(-7906.816, 5634.663, -1411.992), CFrame.new(-7624.252, 5658.133, -1467.354), nil, nil, 8, "Sky Quest Giver 2"},
+        {550, 624, "Royal Soldier", "SkyExp2Quest", 2, CFrame.new(-7906.816, 5634.663, -1411.992), CFrame.new(-7836.753, 5645.664, -1790.623), nil, nil, 8, "Sky Quest Giver 2"},
         {625, 649, "Galley Pirate", "FountainQuest", 1, CFrame.new(5258, 39, 4050), CFrame.new(5557, 152, 3999), nil, nil, 8, "Freebooter"},
         {650, 699, "Galley Captain", "FountainQuest", 2, CFrame.new(5258, 39, 4050), CFrame.new(5678, 93, 4967), nil, nil, 9, "Freebooter"},
     },
@@ -882,8 +885,8 @@ function Core.ResolveQuestNPCCF(stage)
                             bestExactDist = dist
                             bestExactPos = pos
                         end
-                    elseif targetLow and string.find(nLow, targetLow, 1, true) then
-                        if dist <= 450 and dist < bestFuzzyDist then
+                    elseif targetLow and (string.find(nLow, targetLow, 1, true) or string.find(nLow, "quest", 1, true)) then
+                        if dist <= 320 and dist < bestFuzzyDist then
                             bestFuzzyDist = dist
                             bestFuzzyPos = pos
                         end
@@ -1278,6 +1281,8 @@ function Core.ReadQuestProgress(stage)
             local lower = string.lower(txt)
             if txt ~= ""
                 and not string.find(lower, "reward", 1, true)
+                and not string.find(lower, "hadiah", 1, true)
+                and not string.find(lower, "uang", 1, true)
                 and not string.find(lower, "exp", 1, true)
                 and not string.find(lower, "beli", 1, true)
                 and not string.find(lower, "$", 1, true) then
@@ -1928,6 +1933,7 @@ function Core.FindNearbyPortalPart(centerPos, maxDist)
 
     for _, c in ipairs(candidates) do Scan(c, false) end
     if not bestPart then Scan(map, true) end
+    if not bestPart then Scan(map, false) end
     return bestPart
 end
 
@@ -2061,8 +2067,35 @@ function Core.ExitFishmanToSurface()
     return finalRoot ~= nil and finalRoot.Position.X <= threshold
 end
 
--- Menangani pulau terisolasi (Fishman, Upper Skylands Y=5547, Cursed Ship, Submerged).
--- Lv 150-189 & Lv 450-474 (God's Guard, Y=844) murni Smooth Tween tanpa portal!
+-- Non-Blocking Upper Skylands Entry (Lv 475-624, Y ~ 5544):
+-- 1. Coba instant requestEntrance pakai kedua vector presisi (5545.49 & 5547.14) tanpa masuk ke ruang kuil gelap.
+-- 2. Jika gagal, JANGAN jebak avatar di ruang gelap (-4607, 872, -1667)! Langsung return true agar Smooth Tween terbang lurus ke atas!
+function Core.TryEnterUpperSkylands()
+    local _, _, root = Core.GetCharacter()
+    if not root then return false end
+    if root.Position.Y > 4000 then return true end
+
+    if os.clock() >= State.NextSkyPortalAt then
+        State.NextSkyPortalAt = os.clock() + Config.SkyPortalCooldown
+        UI.SetStatus("Upper Sky: Fast entrance...")
+        for _, vec in ipairs(Config.Sea1Portals.SkyUpperInVecs) do
+            pcall(function()
+                State.CommF:InvokeServer("requestEntrance", vec)
+            end)
+            task.wait(0.35)
+            local _, _, rAfter = Core.GetCharacter()
+            if rAfter and rAfter.Position.Y > 4000 then
+                UI.SetStatus("Arrived Upper Skylands!")
+                return true
+            end
+        end
+        -- Portal tidak merespons -> lanjut terbang langsung lewat Smooth Tween (anti stuck di ruang gelap!)
+        UI.SetStatus("Upper Sky: Direct smooth fly...")
+    end
+    return true
+end
+
+-- Menangani pulau terisolasi (Fishman, Upper Skylands Y=5544, Cursed Ship, Submerged).
 function Core.EnsureIsland(stage)
     if not State.CommF then return false end
     local _, _, root = Core.GetCharacter()
@@ -2074,11 +2107,16 @@ function Core.EnsureIsland(stage)
     if State.CurrentSea == 1 and stage[6].Position.X > Config.Sea1Portals.FishmanXThreshold then
         return Core.EnterFishmanWhirlpool()
     end
+    -- Sea 1 Lv 475-624 (Shanda / Royal Squad / Royal Soldier di Upper Skylands Y > 4000)
+    if State.CurrentSea == 1 and stage[6].Position.Y > 4000 and root.Position.Y < 4000 then
+        return Core.TryEnterUpperSkylands()
+    end
+    -- Sea 1 keluar dari Upper Skylands (Y > 4000) saat naik ke Lv 625 (Fountain City)
     if State.CurrentSea == 1 and root.Position.Y > 4000 and stage[6].Position.Y < 2000 and os.clock() >= State.NextSkyPortalAt then
         State.NextSkyPortalAt = os.clock() + Config.SkyPortalCooldown
         UI.SetStatus("Exiting Upper Skylands...")
         pcall(function() State.CommF:InvokeServer("requestEntrance", Config.Sea1Portals.SkyUpperOutVec) end)
-        task.wait(0.5)
+        task.wait(0.45)
         _, _, root = Core.GetCharacter()
         if not root then return false end
     end
@@ -2993,7 +3031,7 @@ if State.CurrentSea == 0 then
     end
 end
 
-UI.TitleLabel.Text = "Tine Hub v14 (" .. UI.GetSeaBadgeText() .. ")"
+UI.TitleLabel.Text = "Tine Hub v15 (" .. UI.GetSeaBadgeText() .. ")"
 UI.RefreshSwitchButtons()
 
 if State.CurrentSea == 0 then
@@ -3061,4 +3099,4 @@ task.spawn(function()
     end
 end)
 
-print(string.format("[TineHub] Auto Farm v14 loaded (Sea %d | PlaceId %d | %s)", State.CurrentSea, game.PlaceId, Config.WeaponType))
+print(string.format("[TineHub] Auto Farm v15 loaded (Sea %d | PlaceId %d | %s)", State.CurrentSea, game.PlaceId, Config.WeaponType))
