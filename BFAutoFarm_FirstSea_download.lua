@@ -1,37 +1,6 @@
 --[[
-    TINE HUB - BLOX FRUITS AUTO LEVEL (FIRST SEA 1-700)
-    Single File | Deep Audited Quest Engine | Multi-UI Scanner | Hybrid Kill Tracker | Melee Auto Stats
-
-    Key Architectural Fixes & UI Upgrades:
-    1. Multi-ScreenGui Quest Scanner (`Main`, `Main (minimal)`, and all active ScreenGuis in `PlayerGui`):
-       Fixes the mobile/compact UI bug where `PlayerGui:FindFirstChild("Main")` returned the hidden PC ScreenGui
-       instead of the active `Main (minimal)` ScreenGui, which previously caused `Quest.Visible` to always read `false`
-       and froze the script in `VERIFYING_QUEST`.
-    2. Non-Blocking Hybrid Verification (`UI + Authoritative Kill/EXP Tracker`):
-       If `StartQuest` is invoked at the Quest Giver and the UI is verified (or after a 0.9s verification window),
-       the FSM immediately transitions to `FARMING` and tracks both live Quest UI numbers `(X/Y)` AND real-time
-       NPC death events (`Humanoid.Health <= 0` on damaged targets) so it NEVER freezes at the Quest NPC.
-    3. Upright CFrame Movement (`SafeUprightCF`):
-       Eliminates collinear `CFrame.lookAt` `NaN` rotation matrices and prevents `HumanoidStateType.FallingDown`.
-    4. Dedicated FastAttack & BringMob Background Loops:
-       Continuously swings Melee weapon (`Tool:Activate()`, `Net/RegisterHit`, `CombatFramework`, `VirtualUser`)
-       and groups same-type mobs while farming.
-    5. Auto Stats Strictly Locked to MELEE ONLY.
-    6. Setelan Ketinggian Avatar:
-       Avatar melayang di atas NPC pada ketinggian yang bisa diatur (Config.HoverHeight atau tombol - / + di GUI,
-       rentang 5-40 studs). Jarak serang (hit radius) otomatis mengikuti ketinggian, jadi tetap kena walau tinggi.
-    7. Toggle Buka/Tutup UI & Desain Modern (BARU):
-       - Tombol mengambang (floating pill) di pojok kiri atas yang bisa digeser, untuk buka/tutup panel tanpa
-         menghalangi avatar di tengah layar.
-       - Tombol minimize (`-`) di header dan shortcut keyboard `RightShift` untuk PC.
-       - Panel diposisikan di sisi kiri dengan progress bar quest dan indikator status aktif.
-    8. Perbaikan Bug & Percepatan Leveling (BARU):
-       - Pencarian UI Quest di-cache & dibatasi (sebelumnya scan rekursif seluruh PlayerGui +-25x/detik -> FPS drop).
-       - Pencocokan nama NPC dibuat ketat + di-cache (sebelumnya "Bandit" ikut cocok dengan "Desert Bandit", dst).
-       - Quest lama yang tidak cocok dengan level otomatis diikuti sampai selesai (tidak farm NPC salah tanpa progres).
-       - Retry StartQuest, watchdog anti-macet, tombol START/STOP ikut berubah saat Level 700, TweenSpeed 300.
-       - Cache CombatFramework (sebelumnya require() + getupvalues() dipanggil ~20x/detik).
-       - Keluar dari Fishman Island dulu sebelum menuju stage di luar pulau (sebelumnya tween +-60.000 studs).
+    TINE HUB - BLOX FRUITS AUTO LEVEL (FIRST SEA 1-700) [SPEED OPTIMIZED + AUTO SEA 2 + REDEEM ALL CODES]
+    Single File | Cached FastAttack | Heartbeat BringMob | Fast FSM | Auto Sea 2 Quest | Redeem All Codes | Collapsible UI
 ]]
 
 if not game:IsLoaded() then
@@ -54,37 +23,70 @@ local Config = {
     WeaponType = "Melee",
     AutoStatsTarget = "Melee", -- Strictly Melee Only
 
-    TweenSpeed = 300,          -- kecepatan terbang antar lokasi (kalau kena kick/anti-cheat, turunkan ke 210-250)
+    TweenSpeed = 340,          -- Turunkan ke 300 jika rubberband
 
-    -- Ketinggian avatar di atas NPC (studs). Bisa diubah lewat tombol - / + di GUI.
-    -- Makin tinggi = makin aman dari serangan NPC. Kalau NPC tidak kena, turunkan sedikit.
-    HoverHeight = 20,
+    HoverHeight = 16,          -- Sweet spot hitbox Melee + aman
     HoverMin = 5,
     HoverMax = 40,
     HoverStep = 5,
 
-    BringMobRadius = 260,
+    BringMobRadius = 300,
 
     FastAttack = true,
     BringMob = true,
     AutoHaki = true,
     AutoStatsMelee = true,
+    AutoSea2 = true,           -- Otomatis jalankan Quest Sea 2 saat Level >= 700
 
-    AttackInterval = 0.12,
+    AttackInterval = 0.04,
     HakiInterval = 8.0,
     StatInterval = 1.0,
 
-    QuestSettleDelay = 0.25,
-    QuestVerifyWindow = 1.30,  -- Max wait for UI before seamless fallback to Hybrid Kill Tracker
-    QuestCompleteDelay = 0.50,
+    QuestSettleDelay = 0.08,
+    QuestVerifyWindow = 0.45,
+    QuestCompleteDelay = 0.12,
 
-    QuestStartRetries = 3,     -- Total percobaan StartQuest kalau UI quest belum muncul
-    QuestReadInterval = 0.20,  -- Interval baca teks UI quest (detik), supaya tidak membebani FPS
-    StuckTimeout = 75,         -- Detik tanpa progres kill sebelum quest di-reset & diambil ulang
+    StartMinimized = false,
+    ToggleKey = Enum.KeyCode.RightShift,
 
-    -- UI Options
-    StartMinimized = false,    -- Set true jika ingin langsung mulai dalam kondisi tertutup
-    ToggleKey = Enum.KeyCode.RightShift
+    -- Sea 2 Quest Coordinates (Update-dependent: verifikasi jika ada rework map)
+    Sea2 = {
+        DetectiveCF = CFrame.new(4849.29883, 5.65138149, 719.611877),
+        IceDoorCF   = CFrame.new(1347.7124, 37.3751602, -1325.6488),
+        IceBossWait = CFrame.new(1347.7124, 52.0, -1325.6488),
+        BossName    = "Ice Admiral",
+    },
+
+    -- Active Blox Fruits Codes (Updated Nov 2026)
+    RedeemCodes = {
+        -- 2x EXP Boost Codes
+        "EASTEREXP",
+        "SUB2GAMERROBOT_EXP1",
+        "Sub2Fer999",
+        "Enyu_is_Pro",
+        "JCWK",
+        "Starcodeheo",
+        "Magicbus",
+        "kittgaming",
+        "Sub2CaptainMaui",
+        "Sub2OfficialNoobie",
+        "TheGreatAce",
+        "Sub2NoobMaster123",
+        "Sub2Daigrock",
+        "Axiore",
+        "StrawHatMaine",
+        "TantaiGaming",
+        "Bluxxy",
+        -- Stat Refund Codes
+        "KITT_RESET",
+        "Sub2UncleKizaru",
+        "SUB2GAMERROBOT_RESET1",
+        -- Misc / Money / Title Codes
+        "fudd10_v2",
+        "Fudd10",
+        "Chandler",
+        "Bignews",
+    }
 }
 
 -- =================================================
@@ -98,17 +100,13 @@ end
 local Running = true
 local Alive = true
 local IsUIOpen = not Config.StartMinimized
+local IsRedeemingCodes = false
 
--- Quest Finite State Machine (FSM):
--- "IDLE"                 -> Select stage for current level & check if quest is already active
--- "TAKING_QUEST"         -> Move to Quest Giver, settle position, invoke StartQuest
--- "VERIFYING_QUEST"      -> Check all PlayerGui ScreenGuis (`Main`, `Main (minimal)`) & lock target count
--- "FARMING"              -> Move to NPCs, BringMob + FastAttack until quest completes (UI close or all targets killed)
--- "VERIFYING_COMPLETION" -> Confirm completion before unlocking stage for next quest
 local QuestState = "IDLE"
 
 local LockedStage = nil
 local CurrentMob = nil
+local BringAnchorPos = nil
 
 local QuestCurrentCount = 0
 local QuestRequiredCount = 0
@@ -129,15 +127,15 @@ local StabilizerBV = nil
 local NoclipConn = nil
 local SimRadiusConn = nil
 local DeathMonitorConn = nil
-
-local QuestStartAttempts = 0
-local NextQuestRetryAt = 0
-local LastProgressAt = 0
-local LastProgressValue = -1
-
+local BringMobConn = nil
 local UISInputChangedConn = nil
 local UISInputBeganConn = nil
 local IdledConn = nil
+
+-- Cache tables
+local SpawnNodesCache = {}
+local CachedCombatController = nil
+local CombatControllerChecked = false
 
 -- ================= TINE HUB GUI (MODERN & COLLAPSIBLE) =================
 
@@ -149,6 +147,7 @@ local Theme = {
     AccentDim = Color3.fromRGB(18, 86, 152),
     Green     = Color3.fromRGB(32, 168, 108),
     Red       = Color3.fromRGB(196, 56, 66),
+    Purple    = Color3.fromRGB(110, 74, 198),
     MutedBtn  = Color3.fromRGB(64, 72, 92),
     Text      = Color3.fromRGB(238, 242, 250),
     SubText   = Color3.fromRGB(148, 165, 192),
@@ -172,7 +171,7 @@ end
 
 GUI.Parent = guiParent
 
--- ---------- Floating Toggle Button (Buka / Tutup) ----------
+-- ---------- Floating Toggle Button ----------
 
 local FloatingBtn = Instance.new("TextButton")
 FloatingBtn.Name = "ToggleHubButton"
@@ -211,11 +210,11 @@ FloatText.TextXAlignment = Enum.TextXAlignment.Left
 FloatText.Text = IsUIOpen and "TINE HUB  ▾" or "TINE HUB  ▸"
 FloatText.Parent = FloatingBtn
 
--- ---------- Main Panel (Diposisikan di Sisi Kiri agar Tidak Menghalangi Avatar) ----------
+-- ---------- Main Panel ----------
 
 local Main = Instance.new("Frame")
 Main.Name = "MainPanel"
-Main.Size = UDim2.new(0, 286, 0, 314)
+Main.Size = UDim2.new(0, 286, 0, 350)
 Main.Position = UDim2.new(0, 14, 0, 116)
 Main.BackgroundColor3 = Theme.Bg
 Main.BackgroundTransparency = 0.06
@@ -253,7 +252,6 @@ HeaderGrad.Color = ColorSequence.new({
 })
 HeaderGrad.Rotation = 15
 
--- Tutup sudut bawah header agar rata dengan panel
 local HeaderBottomMask = Instance.new("Frame")
 HeaderBottomMask.Size = UDim2.new(1, 0, 0, 10)
 HeaderBottomMask.Position = UDim2.new(0, 0, 1, -10)
@@ -274,7 +272,7 @@ local Title = Instance.new("TextLabel")
 Title.Size = UDim2.new(1, -64, 1, 0)
 Title.Position = UDim2.new(0, 26, 0, 0)
 Title.BackgroundTransparency = 1
-Title.Text = "TINE HUB  |  SEA 1 (1-700)"
+Title.Text = "TINE HUB  |  SEA 1 + SEA 2"
 Title.TextColor3 = Color3.new(1, 1, 1)
 Title.Font = Enum.Font.GothamBold
 Title.TextSize = 12
@@ -293,7 +291,7 @@ MinimizeBtn.Text = "—"
 MinimizeBtn.Parent = Header
 Instance.new("UICorner", MinimizeBtn).CornerRadius = UDim.new(0, 6)
 
--- ---------- Info Card (Level, Target, Quest + Progress Bar, Stats, Status) ----------
+-- ---------- Info Card ----------
 
 local InfoCard = Instance.new("Frame")
 InfoCard.Size = UDim2.new(1, -20, 0, 114)
@@ -326,7 +324,6 @@ local LevelLabel    = CreateInfoLabel("Level: Loading...", 6)
 local TargetLabel   = CreateInfoLabel("Target: None", 24)
 local ProgressLabel = CreateInfoLabel("Quest: None (0/0)", 42)
 
--- Progress Bar Quest
 local ProgressBarBg = Instance.new("Frame")
 ProgressBarBg.Size = UDim2.new(1, -16, 0, 6)
 ProgressBarBg.Position = UDim2.new(0, 8, 0, 62)
@@ -345,7 +342,7 @@ Instance.new("UICorner", ProgressBarFill).CornerRadius = UDim.new(1, 0)
 local StatsLabel  = CreateInfoLabel("Auto Stats: Melee Only", 73, Theme.SubText)
 local StatusLabel = CreateInfoLabel("Status: Starting...", 91, Color3.fromRGB(165, 220, 255))
 
--- ---------- Setelan Ketinggian Avatar: [ - ]  Tinggi: 20 studs  [ + ] ----------
+-- ---------- Setelan Ketinggian Avatar ----------
 
 local HeightRow = Instance.new("Frame")
 HeightRow.Size = UDim2.new(1, -20, 0, 32)
@@ -394,6 +391,7 @@ Instance.new("UICorner", HeightPlusBtn).CornerRadius = UDim.new(0, 6)
 local function SetHoverHeight(value)
     value = math.clamp(value, Config.HoverMin, Config.HoverMax)
     Config.HoverHeight = value
+    SpawnNodesCache = {}
     HeightLabel.Text = string.format("Tinggi Avatar: %d studs", math.floor(value + 0.5))
 end
 
@@ -407,7 +405,7 @@ HeightPlusBtn.MouseButton1Click:Connect(function()
     SetHoverHeight(Config.HoverHeight + Config.HoverStep)
 end)
 
--- ---------- Tombol Fitur (Fast Attack & Bring Mob) ----------
+-- ---------- Baris Fitur 1 (Fast Attack & Bring Mob) ----------
 
 local FastAtkBtn = Instance.new("TextButton")
 FastAtkBtn.Size = UDim2.new(0.5, -14, 0, 28)
@@ -431,11 +429,35 @@ BringMobBtn.Text = "Bring Mob: ON"
 BringMobBtn.Parent = Main
 Instance.new("UICorner", BringMobBtn).CornerRadius = UDim.new(0, 7)
 
--- ---------- Tombol Start / Stop Auto Farm ----------
+-- ---------- Baris Fitur 2 (Auto Sea 2 & Redeem All Codes) ----------
+
+local AutoSea2Btn = Instance.new("TextButton")
+AutoSea2Btn.Size = UDim2.new(0.5, -14, 0, 28)
+AutoSea2Btn.Position = UDim2.new(0, 10, 0, 244)
+AutoSea2Btn.BackgroundColor3 = Config.AutoSea2 and Theme.Green or Theme.MutedBtn
+AutoSea2Btn.TextColor3 = Color3.new(1, 1, 1)
+AutoSea2Btn.Font = Enum.Font.GothamBold
+AutoSea2Btn.TextSize = 11
+AutoSea2Btn.Text = Config.AutoSea2 and "Auto Sea 2: ON" or "Auto Sea 2: OFF"
+AutoSea2Btn.Parent = Main
+Instance.new("UICorner", AutoSea2Btn).CornerRadius = UDim.new(0, 7)
+
+local RedeemBtn = Instance.new("TextButton")
+RedeemBtn.Size = UDim2.new(0.5, -14, 0, 28)
+RedeemBtn.Position = UDim2.new(0.5, 4, 0, 244)
+RedeemBtn.BackgroundColor3 = Theme.Purple
+RedeemBtn.TextColor3 = Color3.new(1, 1, 1)
+RedeemBtn.Font = Enum.Font.GothamBold
+RedeemBtn.TextSize = 11
+RedeemBtn.Text = "Redeem All Codes"
+RedeemBtn.Parent = Main
+Instance.new("UICorner", RedeemBtn).CornerRadius = UDim.new(0, 7)
+
+-- ---------- Tombol Start / Stop ----------
 
 local Toggle = Instance.new("TextButton")
 Toggle.Size = UDim2.new(1, -20, 0, 34)
-Toggle.Position = UDim2.new(0, 10, 0, 244)
+Toggle.Position = UDim2.new(0, 10, 0, 280)
 Toggle.BackgroundColor3 = Theme.Green
 Toggle.TextColor3 = Color3.new(1, 1, 1)
 Toggle.Font = Enum.Font.GothamBold
@@ -448,7 +470,7 @@ Instance.new("UICorner", Toggle).CornerRadius = UDim.new(0, 8)
 
 local FooterLabel = Instance.new("TextLabel")
 FooterLabel.Size = UDim2.new(1, -20, 0, 18)
-FooterLabel.Position = UDim2.new(0, 10, 0, 286)
+FooterLabel.Position = UDim2.new(0, 10, 0, 322)
 FooterLabel.BackgroundTransparency = 1
 FooterLabel.TextColor3 = Theme.SubText
 FooterLabel.TextXAlignment = Enum.TextXAlignment.Center
@@ -458,7 +480,7 @@ FooterLabel.TextTruncate = Enum.TextTruncate.AtEnd
 FooterLabel.Text = "FSM: IDLE  |  Stat: Melee  |  [RightShift]"
 FooterLabel.Parent = Main
 
--- ---------- UI Helper Functions (Open/Close & Progress) ----------
+-- ---------- UI Helpers ----------
 
 local uiAnimTween = nil
 
@@ -601,7 +623,7 @@ local function MoveTo(targetCF, cancelCheck)
 
     local distance = (root.Position - cleanCF.Position).Magnitude
 
-    if distance <= 7 then
+    if distance <= 10 then
         CancelMove()
         root.CFrame = cleanCF
         return true
@@ -633,7 +655,7 @@ local function MoveTo(targetCF, cancelCheck)
 
         EnableStabilizer(root)
 
-        if (root.Position - cleanCF.Position).Magnitude <= 7 then
+        if (root.Position - cleanCF.Position).Magnitude <= 10 then
             CancelMove()
             root.CFrame = cleanCF
             return true
@@ -644,11 +666,11 @@ local function MoveTo(targetCF, cancelCheck)
             return false
         end
 
-        task.wait(0.04)
+        task.wait(0.03)
     end
 
     local completed = (tween.PlaybackState == Enum.PlaybackState.Completed)
-        or ((root.Position - cleanCF.Position).Magnitude <= 12)
+        or ((root.Position - cleanCF.Position).Magnitude <= 15)
 
     if ActiveTween == tween then
         ActiveTween = nil
@@ -668,7 +690,6 @@ local SKY_TO       = Vector3.new(-7895, 5547, -380)
 local SKY2_FROM    = CFrame.new(-7895, 5547, -380)
 local SKY2_TO      = Vector3.new(-7895, 5547, -380)
 
--- Format: {MinLv, MaxLv, MobName, QuestName, QuestLv, QuestNPCCF, FallbackMobCF, EntranceFrom, EntranceTo, ExpectedCount}
 local Stages = {
     {1, 9, "Bandit", "BanditQuest1", 1,
         CFrame.new(1059, 16, 1550),
@@ -788,9 +809,66 @@ local function GetStageForLevel(level)
     end
 end
 
--- ================= AUTO STATS (MELEE ONLY) =================
+-- ================= REDEEM ALL CODES ENGINE =================
 
 local CommF
+local RedeemRemote
+
+local function RedeemAllCodes()
+    if IsRedeemingCodes then return end
+    IsRedeemingCodes = true
+
+    task.spawn(function()
+        local remote = RedeemRemote
+        if not remote then
+            local remotes = RS:FindFirstChild("Remotes")
+            remote = remotes and remotes:FindFirstChild("Redeem")
+            RedeemRemote = remote
+        end
+
+        if not remote then
+            RedeemBtn.Text = "Remote Missing"
+            SetStatus("Redeem remote not found!")
+            task.wait(1.5)
+            RedeemBtn.Text = "Redeem All Codes"
+            IsRedeemingCodes = false
+            return
+        end
+
+        local total = #Config.RedeemCodes
+        local successCount = 0
+
+        for i, code in ipairs(Config.RedeemCodes) do
+            if not Alive then break end
+            RedeemBtn.Text = string.format("Redeem (%d/%d)", i, total)
+            SetStatus("Redeeming code: " .. code)
+
+            local ok, res = pcall(function()
+                return remote:InvokeServer(code)
+            end)
+
+            if ok and res then
+                local strRes = string.lower(tostring(res))
+                if string.find(strRes, "success", 1, true) or string.find(strRes, "redeem", 1, true) then
+                    successCount += 1
+                end
+            end
+
+            task.wait(0.25)
+        end
+
+        RedeemBtn.Text = string.format("Done! (%d OK)", successCount)
+        SetStatus(string.format("Redeem selesai (%d/%d kode baru aktif)", successCount, total))
+        task.wait(2.5)
+
+        if Alive then
+            RedeemBtn.Text = "Redeem All Codes"
+        end
+        IsRedeemingCodes = false
+    end)
+end
+
+-- ================= AUTO STATS (MELEE ONLY) =================
 
 local function ProcessAutoStats()
     if not Config.AutoStatsMelee then return end
@@ -825,84 +903,11 @@ end
 
 -- ================= NPC DETECTION & BRING MOB =================
 
--- Semua nama NPC di database stage. Dipakai supaya "Bandit" tidak ikut cocok dengan "Desert Bandit",
--- "Pirate" dengan "Galley Pirate", "Prisoner" dengan "Dangerous Prisoner", dst.
-local KnownMobNames = {}
-do
-    local seen = {}
-    for _, st in ipairs(Stages) do
-        if not seen[st[3]] then
-            seen[st[3]] = true
-            table.insert(KnownMobNames, {name = st[3], lower = string.lower(st[3])})
-        end
-    end
-end
-
-local function ComputeNameMatch(instanceName, mobName)
-    if instanceName == mobName then return true end
-    if string.sub(instanceName, 1, #mobName + 2) == mobName .. " [" then return true end
-
-    local lowerInst = string.lower(instanceName)
-    local lowerMob = string.lower(mobName)
-    if not string.find(lowerInst, lowerMob, 1, true) then
-        return false
-    end
-
-    for _, other in ipairs(KnownMobNames) do
-        if other.name ~= mobName
-            and #other.lower > #lowerMob
-            and string.find(other.lower, lowerMob, 1, true)
-            and string.find(lowerInst, other.lower, 1, true) then
-            return false
-        end
-    end
-
-    return true
-end
-
--- Hasil dicache: fungsi ini dipanggil ratusan kali per detik (Heartbeat, BringMob, FindNearestMob)
-local NameMatchCache = {}
-
 local function NameMatches(instanceName, mobName)
     if not instanceName or not mobName then return false end
-
-    local perMob = NameMatchCache[mobName]
-    if not perMob then
-        perMob = {}
-        NameMatchCache[mobName] = perMob
-    end
-
-    local cached = perMob[instanceName]
-    if cached == nil then
-        cached = ComputeNameMatch(instanceName, mobName)
-        perMob[instanceName] = cached
-    end
-
-    return cached
-end
-
--- Teks quest di UI menyebut NPC lain (bukan target stage ini)?
-local function QuestTextConflictsWithStage(text, stage)
-    if not text or text == "" or not stage then return false end
-    if ComputeNameMatch(text, stage[3]) then return false end
-
-    local lowerText = string.lower(text)
-    for _, other in ipairs(KnownMobNames) do
-        if other.name ~= stage[3] and string.find(lowerText, other.lower, 1, true) then
-            return true
-        end
-    end
-    return false
-end
-
-local function FindStageByQuestText(text)
-    if not text or text == "" then return nil end
-    for _, st in ipairs(Stages) do
-        if ComputeNameMatch(text, st[3]) then
-            return st
-        end
-    end
-    return nil
+    return instanceName == mobName
+        or string.sub(instanceName, 1, #mobName + 2) == mobName .. " ["
+        or string.find(string.lower(instanceName), string.lower(mobName), 1, true) ~= nil
 end
 
 local function FindNearestMob(mobName, root)
@@ -913,14 +918,16 @@ local function FindNearestMob(mobName, root)
     local shortest = math.huge
 
     for _, mob in ipairs(enemies:GetChildren()) do
-        local mobHum = mob:FindFirstChildOfClass("Humanoid")
-        local mobRoot = mob:FindFirstChild("HumanoidRootPart")
+        if NameMatches(mob.Name, mobName) then
+            local mobHum = mob:FindFirstChildOfClass("Humanoid")
+            local mobRoot = mob:FindFirstChild("HumanoidRootPart")
 
-        if mobHum and mobRoot and mobHum.Health > 0 and NameMatches(mob.Name, mobName) then
-            local distance = (root.Position - mobRoot.Position).Magnitude
-            if distance < shortest then
-                shortest = distance
-                nearest = mob
+            if mobHum and mobRoot and mobHum.Health > 0 then
+                local distance = (root.Position - mobRoot.Position).Magnitude
+                if distance < shortest then
+                    shortest = distance
+                    nearest = mob
+                end
             end
         end
     end
@@ -934,28 +941,40 @@ local function BringNearbyMobs(mobName, targetPos)
     local enemies = workspace:FindFirstChild("Enemies")
     if not enemies then return end
 
-    for _, mob in ipairs(enemies:GetChildren()) do
-        local mobHum = mob:FindFirstChildOfClass("Humanoid")
-        local mobRoot = mob:FindFirstChild("HumanoidRootPart")
+    local anchorCF = SafeUprightCF(targetPos)
 
-        if mobHum and mobRoot and mobHum.Health > 0 and NameMatches(mob.Name, mobName) then
-            local dist = (mobRoot.Position - targetPos).Magnitude
-            if dist <= Config.BringMobRadius then
-                pcall(function()
-                    if dist > 3 then
-                        mobRoot.CFrame = SafeUprightCF(targetPos)
-                    end
-                    mobRoot.CanCollide = false
-                    mobRoot.AssemblyLinearVelocity = Vector3.zero
-                    mobHum.WalkSpeed = 0
-                    mobHum.JumpPower = 0
-                end)
+    for _, mob in ipairs(enemies:GetChildren()) do
+        if NameMatches(mob.Name, mobName) then
+            local mobHum = mob:FindFirstChildOfClass("Humanoid")
+            local mobRoot = mob:FindFirstChild("HumanoidRootPart")
+
+            if mobHum and mobRoot and mobHum.Health > 0 then
+                local dist = (mobRoot.Position - targetPos).Magnitude
+                if dist <= Config.BringMobRadius then
+                    pcall(function()
+                        if dist > 2 then
+                            mobRoot.CFrame = anchorCF
+                        end
+                        mobRoot.CanCollide = false
+                        mobRoot.AssemblyLinearVelocity = Vector3.zero
+                        mobRoot.AssemblyAngularVelocity = Vector3.zero
+                        if mobHum.WalkSpeed ~= 0 then
+                            mobHum.WalkSpeed = 0
+                            mobHum.JumpPower = 0
+                        end
+                    end)
+                end
             end
         end
     end
 end
 
 local function GetSpawnNodes(stage)
+    local key = stage[3]
+    if SpawnNodesCache[key] then
+        return SpawnNodesCache[key]
+    end
+
     local nodes = {}
     local origin = workspace:FindFirstChild("_WorldOrigin")
     local spawns = origin and origin:FindFirstChild("EnemySpawns")
@@ -973,12 +992,12 @@ local function GetSpawnNodes(stage)
     end
 
     table.insert(nodes, SafeUprightCF(stage[7].Position + Vector3.new(0, Config.HoverHeight + 5, 0)))
+    SpawnNodesCache[key] = nodes
     return nodes
 end
 
 -- ================= MULTI-SCREENGUI QUEST DETECTOR =================
 
--- Checks if a GuiObject and all its GuiObject ancestors up to ScreenGui are visible
 local function IsGuiHierarchyVisible(guiObj)
     local curr = guiObj
     while curr and curr ~= LP do
@@ -993,35 +1012,14 @@ local function IsGuiHierarchyVisible(guiObj)
     return true
 end
 
--- Scans ALL ScreenGuis in PlayerGui (`Main`, `Main (minimal)`, etc.) for an active Quest frame
-local QuestFrameCache = nil
-local QuestFrameScanAt = 0
-
 local function FindActiveQuestFrame()
-    -- Pakai frame hasil scan sebelumnya selama masih terlihat
-    if QuestFrameCache then
-        if QuestFrameCache.Parent and IsGuiHierarchyVisible(QuestFrameCache) then
-            return QuestFrameCache
-        end
-        QuestFrameCache = nil
-    end
-
-    -- Scan rekursif seluruh PlayerGui itu mahal: dibatasi maksimal +-3x per detik
-    local now = os.clock()
-    if now - QuestFrameScanAt < 0.35 then
-        return nil
-    end
-    QuestFrameScanAt = now
-
     local playerGui = LP:FindFirstChild("PlayerGui")
     if not playerGui then return nil end
 
-    -- Priority 1: Check all ScreenGuis named "Main" or "Main (minimal)"
     for _, child in ipairs(playerGui:GetChildren()) do
         if child:IsA("ScreenGui") and child.Name ~= "TineHub_AutoFarm" and child.Enabled then
             local q = child:FindFirstChild("Quest") or child:FindFirstChild("Quest", true)
             if q and q:IsA("GuiObject") and IsGuiHierarchyVisible(q) then
-                QuestFrameCache = q
                 return q
             end
         end
@@ -1030,8 +1028,7 @@ local function FindActiveQuestFrame()
     return nil
 end
 
--- Reads quest visibility and extracts (currentKills, requiredKills) across any UI variant
-local function ReadQuestProgressRaw(stage)
+local function ReadQuestProgress(stage)
     local defaultReq = (stage and stage[10]) or 8
     local questFrame = FindActiveQuestFrame()
 
@@ -1039,22 +1036,19 @@ local function ReadQuestProgressRaw(stage)
         return false, "", LocalKillCount, defaultReq
     end
 
-    local candidateTexts = {}
     local container = questFrame:FindFirstChild("Container")
     local questTitle = container and container:FindFirstChild("QuestTitle")
     local titleLabel = questTitle and questTitle:FindFirstChild("Title")
 
     if titleLabel and titleLabel:IsA("TextLabel") then
-        pcall(function()
-            if titleLabel.ContentText and titleLabel.ContentText ~= "" then
-                table.insert(candidateTexts, titleLabel.ContentText)
-            end
-        end)
-        if titleLabel.Text and titleLabel.Text ~= "" then
-            table.insert(candidateTexts, titleLabel.Text)
+        local txt = titleLabel.Text or ""
+        local c1, r1 = string.match(txt, "(%d+)%s*/%s*(%d+)")
+        if c1 and r1 and tonumber(r1) and tonumber(r1) > 0 then
+            return true, txt, tonumber(c1) or 0, tonumber(r1)
         end
     end
 
+    local candidateTexts = {}
     for _, desc in ipairs(questFrame:GetDescendants()) do
         if desc:IsA("TextLabel") and desc.Visible then
             local txt = desc.Text or ""
@@ -1069,10 +1063,7 @@ local function ReadQuestProgressRaw(stage)
         end
     end
 
-    local cur = nil
-    local req = nil
-
-    -- 1. Look for fraction "X/Y" (e.g. "(0/8)" or "4/8")
+    local cur, req = nil, nil
     for _, txt in ipairs(candidateTexts) do
         local c1, r1 = string.match(txt, "(%d+)%s*/%s*(%d+)")
         if c1 and r1 and tonumber(r1) and tonumber(r1) > 0 then
@@ -1082,7 +1073,6 @@ local function ReadQuestProgressRaw(stage)
         end
     end
 
-    -- 2. Look for single target count (e.g. "Defeat 8 Bandits" / "Kalahkan 8 Bandit")
     if not req then
         for _, txt in ipairs(candidateTexts) do
             local n = string.match(txt, "(%d+)")
@@ -1093,58 +1083,14 @@ local function ReadQuestProgressRaw(stage)
         end
     end
 
-    local finalCur = cur or LocalKillCount
-    local finalReq = req or defaultReq
-
-    return true, (candidateTexts[1] or ""), finalCur, finalReq
-end
-
-local QuestReadCache = {at = 0, stage = nil, visible = false, text = "", cur = 0, req = 0}
-
-local function InvalidateQuestCache()
-    QuestReadCache.at = 0
-    QuestFrameScanAt = 0
-end
-
--- Versi hemat dari ReadQuestProgressRaw: hasil dipakai ulang selama Config.QuestReadInterval detik
-local function ReadQuestProgress(stage)
-    local c = QuestReadCache
-    local now = os.clock()
-
-    if c.stage == stage and now - c.at < Config.QuestReadInterval then
-        if not c.visible then
-            return false, "", LocalKillCount, (stage and stage[10]) or 8
-        end
-        return true, c.text, c.cur, c.req
-    end
-
-    local visible, text, cur, req = ReadQuestProgressRaw(stage)
-    c.at = now
-    c.stage = stage
-    c.visible = visible
-    c.text = text
-    c.cur = cur
-    c.req = req
-    return visible, text, cur, req
-end
-
-local LastAbandonAt = 0
-
-local function AbandonQuest()
-    if os.clock() - LastAbandonAt < 2 then return end
-    LastAbandonAt = os.clock()
-    InvalidateQuestCache()
-    task.spawn(function()
-        pcall(function()
-            CommF:InvokeServer("AbandonQuest")
-        end)
-    end)
+    return true, (candidateTexts[1] or ""), (cur or LocalKillCount), (req or defaultReq)
 end
 
 local function ResetQuestFSM()
     QuestState = "IDLE"
     LockedStage = nil
     CurrentMob = nil
+    BringAnchorPos = nil
     QuestCurrentCount = 0
     QuestRequiredCount = 0
     LocalKillCount = 0
@@ -1152,15 +1098,10 @@ local function ResetQuestFSM()
     CountedDeadMobs = {}
     QuestVerifyDeadline = 0
     QuestCompletionStartedAt = 0
-    QuestStartAttempts = 0
-    NextQuestRetryAt = 0
-    LastProgressAt = 0
-    LastProgressValue = -1
-    InvalidateQuestCache()
     SetProgressText("None (0/0)")
 end
 
--- ================= BACKGROUND SERVICES & KILL TRACKER =================
+-- ================= BACKGROUND SERVICES, BRINGMOB & KILL TRACKER =================
 
 local function StartBackgroundServices()
     if not NoclipConn then
@@ -1194,8 +1135,14 @@ local function StartBackgroundServices()
         end)
     end
 
-    -- Authoritative NPC Death Tracker: counts killed target NPCs near the player during FARMING
-    -- (radius mengikuti ketinggian avatar supaya NPC yang mati tetap terhitung saat avatar melayang tinggi)
+    if not BringMobConn then
+        BringMobConn = RunService.Heartbeat:Connect(function()
+            if not Running or not Alive or not Config.BringMob then return end
+            if QuestState ~= "FARMING" or not LockedStage or not BringAnchorPos then return end
+            BringNearbyMobs(LockedStage[3], BringAnchorPos)
+        end)
+    end
+
     if not DeathMonitorConn then
         DeathMonitorConn = RunService.Heartbeat:Connect(function()
             if not Running or not Alive or QuestState ~= "FARMING" or not LockedStage then
@@ -1222,21 +1169,13 @@ local function StartBackgroundServices()
 end
 
 local function StopBackgroundServices()
-    if NoclipConn then
-        NoclipConn:Disconnect()
-        NoclipConn = nil
-    end
-    if SimRadiusConn then
-        SimRadiusConn:Disconnect()
-        SimRadiusConn = nil
-    end
-    if DeathMonitorConn then
-        DeathMonitorConn:Disconnect()
-        DeathMonitorConn = nil
-    end
+    if NoclipConn then NoclipConn:Disconnect(); NoclipConn = nil end
+    if SimRadiusConn then SimRadiusConn:Disconnect(); SimRadiusConn = nil end
+    if BringMobConn then BringMobConn:Disconnect(); BringMobConn = nil end
+    if DeathMonitorConn then DeathMonitorConn:Disconnect(); DeathMonitorConn = nil end
 end
 
--- ================= WEAPON & FAST ATTACK ENGINE =================
+-- ================= WEAPON & FAST ATTACK ENGINE (CACHED) =================
 
 local NetRegisterAttack = nil
 local NetRegisterHit = nil
@@ -1250,13 +1189,55 @@ pcall(function()
     end
 end)
 
+local function GetCombatController()
+    if CombatControllerChecked then
+        return CachedCombatController
+    end
+    CombatControllerChecked = true
+    if typeof(getupvalues) == "function" then
+        pcall(function()
+            local ps = LP:FindFirstChild("PlayerScripts")
+            local cfScript = ps and ps:FindFirstChild("CombatFramework")
+            if cfScript then
+                local upvals = getupvalues(require(cfScript))
+                CachedCombatController = upvals and upvals[2]
+            end
+        end)
+    end
+    return CachedCombatController
+end
+
+local function EquipToolByName(char, hum, toolName)
+    if not char or not hum or not toolName then return nil end
+
+    local equipped = char:FindFirstChild(toolName)
+    if equipped and equipped:IsA("Tool") then
+        return equipped
+    end
+
+    local backpack = LP:FindFirstChild("Backpack")
+    local tool = backpack and backpack:FindFirstChild(toolName)
+    if tool and tool:IsA("Tool") then
+        pcall(function() hum:EquipTool(tool) end)
+        return tool
+    end
+    return nil
+end
+
+local function HasTool(toolName)
+    local char = LP.Character
+    if char and char:FindFirstChild(toolName) then return true end
+    local bp = LP:FindFirstChild("Backpack")
+    if bp and bp:FindFirstChild(toolName) then return true end
+    return false
+end
+
 local function EquipWeapon(char, hum)
     if not char or not hum then return nil end
 
-    for _, tool in ipairs(char:GetChildren()) do
-        if tool:IsA("Tool") and tool.ToolTip == Config.WeaponType then
-            return tool
-        end
+    local equipped = char:FindFirstChildOfClass("Tool")
+    if equipped and equipped.ToolTip == Config.WeaponType then
+        return equipped
     end
 
     local backpack = LP:FindFirstChild("Backpack")
@@ -1296,13 +1277,16 @@ local function GetBladeHits(root, maxRadius)
     local enemies = workspace:FindFirstChild("Enemies")
     if not enemies or not root then return targets end
 
+    local limit = maxRadius or 60
+    local rootPos = root.Position
+
     for _, mob in ipairs(enemies:GetChildren()) do
         local mobHum = mob:FindFirstChildOfClass("Humanoid")
         local mobRoot = mob:FindFirstChild("HumanoidRootPart")
-        local head = mob:FindFirstChild("Head") or mobRoot
 
         if mobHum and mobRoot and mobHum.Health > 0 then
-            if (root.Position - mobRoot.Position).Magnitude <= (maxRadius or 60) then
+            if (rootPos - mobRoot.Position).Magnitude <= limit then
+                local head = mob:FindFirstChild("Head") or mobRoot
                 table.insert(targets, {mob, head})
             end
         end
@@ -1311,67 +1295,199 @@ local function GetBladeHits(root, maxRadius)
     return targets
 end
 
--- Cache state CombatFramework (require + getupvalues itu berat kalau dipanggil ~20x per detik)
-local CombatStateCache = nil
-local NextCombatLookupAt = 0
-
-local function GetCombatState()
-    if CombatStateCache then return CombatStateCache end
-    if typeof(getupvalues) ~= "function" then return nil end
-    if os.clock() < NextCombatLookupAt then return nil end
-    NextCombatLookupAt = os.clock() + 3
-
-    pcall(function()
-        local ps = LP:FindFirstChild("PlayerScripts")
-        local cfScript = ps and ps:FindFirstChild("CombatFramework")
-        if cfScript then
-            local upvals = getupvalues(require(cfScript))
-            if upvals and type(upvals[2]) == "table" then
-                CombatStateCache = upvals[2]
-            end
-        end
-    end)
-
-    return CombatStateCache
-end
-
 local function FireAttackOnce(char, root, weapon)
-    if weapon and weapon.Parent == char then
-        pcall(function()
-            weapon:Activate()
-        end)
-    end
+    local hitFired = false
 
     if Config.FastAttack and NetRegisterAttack and NetRegisterHit then
         pcall(function()
-            -- Radius hit mengikuti ketinggian avatar (tinggi 20 = radius 65, sama seperti sebelumnya)
             local hits = GetBladeHits(root, Config.HoverHeight + 45)
             if #hits > 0 then
                 NetRegisterAttack:FireServer(0)
                 NetRegisterHit:FireServer(hits[1][2], hits)
+                hitFired = true
             end
         end)
     end
 
     if Config.FastAttack then
-        pcall(function()
-            local state = GetCombatState()
-            local activeController = state and state.activeController
-            if activeController and activeController.blades and #activeController.blades > 0 then
+        local cf = GetCombatController()
+        local activeController = cf and cf.activeController
+        if activeController and activeController.blades and #activeController.blades > 0 then
+            pcall(function()
                 activeController.timeToNextAttack = 0
-                activeController.hitboxMagnitude = Config.HoverHeight + 40
+                activeController.hitboxMagnitude = Config.HoverHeight + 45
                 if typeof(activeController.attack) == "function" then
                     activeController:attack()
+                    hitFired = true
                 end
+            end)
+        end
+    end
+
+    if not hitFired then
+        if weapon and weapon.Parent == char then
+            pcall(function() weapon:Activate() end)
+        end
+        pcall(function()
+            VU:CaptureController()
+            VU:Button1Down(Vector2.new(1280, 672))
+            VU:Button1Up(Vector2.new(1280, 672))
+        end)
+    end
+end
+
+-- ================= AUTO QUEST SEA 2 ENGINE (LEVEL 700+) =================
+
+local function GetDressrosaProgress()
+    local ok, prog = pcall(function()
+        return CommF:InvokeServer("DressrosaQuestProgress")
+    end)
+    if ok and typeof(prog) == "table" then
+        return prog
+    end
+    return nil
+end
+
+local function RunAutoSea2Step(char, hum, root)
+    QuestState = "SEA2_QUEST"
+    BringAnchorPos = nil
+    TargetLabel.Text = "Target: Sea 2 Quest"
+
+    local prog = GetDressrosaProgress()
+    local talkedDetective = prog and prog.TalkedDetective == true
+    local usedKey         = prog and prog.UsedKey == true
+    local killedIceBoss   = prog and prog.KilledIceBoss == true
+
+    -- Cek juga flag numerik Dressrosa
+    local okDress, dressFlag = pcall(function()
+        return CommF:InvokeServer("DressrosaQuestProgress", "Dressrosa")
+    end)
+
+    -- Step 4: Sudah selesai semua -> Teleport ke Second Sea
+    if killedIceBoss or (okDress and dressFlag == 0) then
+        QuestCurrentCount = 4
+        QuestRequiredCount = 4
+        SetProgressText("Sea 2 Unlocked (4/4)")
+        SetStatus("Ice Admiral defeated! Traveling to Sea 2...")
+
+        pcall(function()
+            CommF:InvokeServer("DressrosaQuestProgress", "Detective")
+        end)
+        task.wait(0.3)
+        pcall(function()
+            CommF:InvokeServer("TravelDressrosa")
+        end)
+        task.wait(2.0)
+        return
+    end
+
+    -- Step 1: Bicara ke Military Detective di Prison untuk ambil Key
+    if not talkedDetective and not usedKey and not HasTool("Key") then
+        QuestCurrentCount = 1
+        QuestRequiredCount = 4
+        SetProgressText("Talk Detective (1/4)")
+        SetStatus("Sea 2: Moving to Military Detective (Prison)...")
+
+        if MoveTo(Config.Sea2.DetectiveCF) then
+            task.wait(0.2)
+            SetStatus("Sea 2: Talking to Military Detective...")
+            pcall(function()
+                CommF:InvokeServer("DressrosaQuestProgress", "Detective")
+            end)
+            task.wait(0.5)
+        end
+        return
+    end
+
+    -- Step 2: Punya Key -> Pergi ke Frozen Village & buka pintu es
+    if not usedKey and HasTool("Key") then
+        QuestCurrentCount = 2
+        QuestRequiredCount = 4
+        SetProgressText("Unlock Ice Door (2/4)")
+        SetStatus("Sea 2: Moving to Frozen Village Ice Door...")
+
+        if MoveTo(Config.Sea2.IceDoorCF) then
+            char, hum, root = GetCharacter()
+            if not root then return end
+
+            local keyTool = EquipToolByName(char, hum, "Key")
+            task.wait(0.2)
+            if keyTool then
+                pcall(function() keyTool:Activate() end)
             end
+            pcall(function()
+                VU:CaptureController()
+                VU:Button1Down(Vector2.new(1280, 672))
+                VU:Button1Up(Vector2.new(1280, 672))
+            end)
+            pcall(function()
+                CommF:InvokeServer("DressrosaQuestProgress", "Ice")
+            end)
+            task.wait(0.6)
+        end
+        return
+    end
+
+    -- Step 3: Kalahkan Ice Admiral di dalam gua Frozen Village
+    QuestCurrentCount = 3
+    QuestRequiredCount = 4
+    SetProgressText("Defeat Ice Admiral (3/4)")
+    TargetLabel.Text = "Target: Ice Admiral [Boss]"
+
+    EnableHaki(char)
+    local weapon = EquipWeapon(char, hum)
+    local boss = FindNearestMob(Config.Sea2.BossName, root)
+
+    if not boss then
+        CurrentMob = nil
+        SetStatus("Sea 2: Waiting for Ice Admiral spawn...")
+        MoveTo(Config.Sea2.IceBossWait, function()
+            local _, _, r = GetCharacter()
+            return not Running or not Alive or (r and FindNearestMob(Config.Sea2.BossName, r) ~= nil)
+        end)
+        return
+    end
+
+    CurrentMob = boss
+    local bossRoot = boss:FindFirstChild("HumanoidRootPart")
+    local bossHum = boss:FindFirstChildOfClass("Humanoid")
+    if not bossRoot or not bossHum or bossHum.Health <= 0 then
+        CurrentMob = nil
+        return
+    end
+
+    local bossPos = bossRoot.Position
+    local hoverPos = Vector3.new(bossPos.X, bossPos.Y + Config.HoverHeight, bossPos.Z)
+    local hoverCF = SafeUprightCF(hoverPos)
+
+    if (root.Position - hoverPos).Magnitude > 24 then
+        SetStatus("Sea 2: Moving to Ice Admiral...")
+        MoveTo(hoverCF, function()
+            if not Running or not Alive then return true end
+            if not boss.Parent or bossHum.Health <= 0 then return true end
+            local _, _, r = GetCharacter()
+            return r and (r.Position - bossRoot.Position).Magnitude <= (Config.HoverHeight + 18)
         end)
     end
 
-    pcall(function()
-        VU:CaptureController()
-        VU:Button1Down(Vector2.new(1280, 672))
-        VU:Button1Up(Vector2.new(1280, 672))
-    end)
+    char, hum, root = GetCharacter()
+    if not root or not boss.Parent or bossHum.Health <= 0 then
+        CurrentMob = nil
+        return
+    end
+
+    CancelMove()
+    EnableStabilizer(root)
+
+    local latestPos = bossRoot.Position
+    local lockCF = SafeUprightCF(Vector3.new(latestPos.X, latestPos.Y + Config.HoverHeight, latestPos.Z))
+    if IsValidCFrame(lockCF) then
+        root.CFrame = lockCF
+    end
+
+    weapon = EquipWeapon(char, hum)
+    FireAttackOnce(char, root, weapon)
+    SetStatus(string.format("Sea 2: Fighting Ice Admiral (HP: %d)", math.floor(bossHum.Health)))
 end
 
 -- ================= ISLAND ENTRANCE & TRAVEL =================
@@ -1381,27 +1497,6 @@ local function EnsureIsland(stage)
     local entranceTo   = stage[9]
 
     if not entranceFrom or not entranceTo then
-        -- Stage di luar Fishman Island tapi avatar masih di sana: keluar lewat portal dulu
-        -- (kalau tidak, avatar terbang +-60.000 studs lewat laut)
-        local _, _, curRoot = GetCharacter()
-        if curRoot and curRoot.Position.X > 30000 and stage[6].Position.X < 30000 then
-            SetStatus("Leaving Fishman Island...")
-            pcall(function()
-                CommF:InvokeServer("requestEntrance", FISHMAN_FROM.Position)
-            end)
-            task.wait(1.0)
-
-            local _, _, afterRoot = GetCharacter()
-            if afterRoot and afterRoot.Position.X > 30000 then
-                if not MoveTo(CFrame.new(FISHMAN_TO)) then
-                    return false
-                end
-                pcall(function()
-                    CommF:InvokeServer("requestEntrance", FISHMAN_FROM.Position)
-                end)
-                task.wait(1.0)
-            end
-        end
         return true
     end
 
@@ -1416,7 +1511,7 @@ local function EnsureIsland(stage)
     pcall(function()
         CommF:InvokeServer("requestEntrance", entranceTo)
     end)
-    task.wait(0.8)
+    task.wait(0.4)
 
     local _, _, afterRoot = GetCharacter()
     if afterRoot and (afterRoot.Position - stage[6].Position).Magnitude < 2800 then
@@ -1435,7 +1530,7 @@ local function EnsureIsland(stage)
         pcall(function()
             CommF:InvokeServer("requestEntrance", entranceTo)
         end)
-        task.wait(1.2)
+        task.wait(0.6)
     end
 
     return (newRoot.Position - stage[6].Position).Magnitude < 2800
@@ -1465,10 +1560,11 @@ local function FarmStageMobs(stage, level, char, hum, root)
 
     if not mob then
         CurrentMob = nil
+        BringAnchorPos = nil
         SetStatus(string.format("Finding %s (%d/%d)", stage[3], QuestCurrentCount, QuestRequiredCount))
 
         local nodes = GetSpawnNodes(stage)
-        if os.clock() - LastSpawnPatrolAt > 2.2 then
+        if os.clock() - LastSpawnPatrolAt > 0.8 then
             SpawnPatrolIndex = (SpawnPatrolIndex % #nodes) + 1
             LastSpawnPatrolAt = os.clock()
         end
@@ -1485,23 +1581,23 @@ local function FarmStageMobs(stage, level, char, hum, root)
     local mobHum = mob:FindFirstChildOfClass("Humanoid")
     if not mobRoot or not mobHum then
         CurrentMob = nil
+        BringAnchorPos = nil
         return
     end
 
-    -- Posisi melayang di atas NPC, tingginya mengikuti Config.HoverHeight
     local mobPos = mobRoot.Position
     local hoverPos = Vector3.new(mobPos.X, mobPos.Y + Config.HoverHeight, mobPos.Z)
     local hoverCF = SafeUprightCF(hoverPos)
 
     local distToHover = (root.Position - hoverPos).Magnitude
 
-    if distToHover > 22 then
+    if distToHover > 24 then
         SetStatus(string.format("Moving to %s (%d/%d)", stage[3], QuestCurrentCount, QuestRequiredCount))
         MoveTo(hoverCF, function()
             if not Running or not Alive then return true end
             if not mob.Parent or mobHum.Health <= 0 then return true end
             local _, _, r = GetCharacter()
-            if r and (r.Position - mobRoot.Position).Magnitude <= (Config.HoverHeight + 15) then
+            if r and (r.Position - mobRoot.Position).Magnitude <= (Config.HoverHeight + 18) then
                 return true
             end
             return false
@@ -1511,6 +1607,7 @@ local function FarmStageMobs(stage, level, char, hum, root)
     char, hum, root = GetCharacter()
     if not root or not mob.Parent or mobHum.Health <= 0 then
         CurrentMob = nil
+        BringAnchorPos = nil
         return
     end
 
@@ -1518,14 +1615,12 @@ local function FarmStageMobs(stage, level, char, hum, root)
     EnableStabilizer(root)
 
     local latestMobPos = mobRoot.Position
+    BringAnchorPos = latestMobPos
+
     local lockCF = SafeUprightCF(Vector3.new(latestMobPos.X, latestMobPos.Y + Config.HoverHeight, latestMobPos.Z))
     if IsValidCFrame(lockCF) then
         root.CFrame = lockCF
     end
-
-    BringNearbyMobs(stage[3], latestMobPos)
-    weapon = EquipWeapon(char, hum)
-    FireAttackOnce(char, root, weapon)
 
     if weapon then
         SetStatus(string.format("Lv %d | Farming %s (%d/%d)", level, stage[3], QuestCurrentCount, QuestRequiredCount))
@@ -1540,19 +1635,7 @@ local function Step()
     local level = LP.Data.Level.Value
     LevelLabel.Text = "Level: " .. level .. " / 700"
 
-    -- Always allocate stat points strictly to Melee
     ProcessAutoStats()
-
-    if level >= 700 then
-        SetStatus("Level 700 reached! First Sea Completed.")
-        CancelMove()
-        DisableStabilizer()
-        Running = false
-        Toggle.Text = "START AUTO FARM"
-        Toggle.BackgroundColor3 = Theme.Red
-        UpdateStatusDots()
-        return
-    end
 
     local char, hum, root = GetCharacter()
     if not root then
@@ -1561,11 +1644,27 @@ local function Step()
         return
     end
 
-    local questVisible, questText, curKills, reqKills = ReadQuestProgress(LockedStage)
+    -- Jika sudah mencapai Level 700+
+    if level >= 700 then
+        if Config.AutoSea2 then
+            RunAutoSea2Step(char, hum, root)
+            return
+        else
+            SetStatus("Level 700 reached! Enable Auto Sea 2 to continue.")
+            CancelMove()
+            DisableStabilizer()
+            Running = false
+            UpdateStatusDots()
+            return
+        end
+    end
 
-    -- =========================================================================
-    -- STATE 1: IDLE (Select Stage & Adopt or Start Quest)
-    -- =========================================================================
+    if QuestState == "SEA2_QUEST" then
+        ResetQuestFSM()
+    end
+
+    local questVisible, _, curKills, reqKills = ReadQuestProgress(LockedStage)
+
     if QuestState == "IDLE" then
         local desiredStage = GetStageForLevel(level)
         if not desiredStage then
@@ -1581,17 +1680,6 @@ local function Step()
         TargetLabel.Text = "Target: " .. LockedStage[3]
 
         if questVisible then
-            -- Sudah ada quest aktif. Kalau quest itu untuk NPC lain (mis. quest lama), ikuti quest tersebut
-            -- sampai selesai, daripada farm NPC yang salah tanpa progres.
-            if QuestTextConflictsWithStage(questText, desiredStage) then
-                local activeStage = FindStageByQuestText(questText)
-                if activeStage then
-                    LockedStage = activeStage
-                    QuestRequiredCount = reqKills or activeStage[10] or 8
-                    TargetLabel.Text = "Target: " .. LockedStage[3]
-                end
-            end
-
             UIWasConfirmedVisible = true
             SetProgressText(string.format("%s (%d/%d)", LockedStage[3], QuestCurrentCount, QuestRequiredCount))
             QuestState = "FARMING"
@@ -1611,15 +1699,8 @@ local function Step()
 
     TargetLabel.Text = "Target: " .. LockedStage[3]
 
-    -- =========================================================================
-    -- STATE 2: TAKING_QUEST (Move to Quest Giver, Settle, Invoke StartQuest)
-    -- =========================================================================
     if QuestState == "TAKING_QUEST" then
         if questVisible then
-            if QuestTextConflictsWithStage(questText, LockedStage) then
-                LockedStage = FindStageByQuestText(questText) or LockedStage
-                TargetLabel.Text = "Target: " .. LockedStage[3]
-            end
             UIWasConfirmedVisible = true
             QuestCurrentCount = curKills or 0
             QuestRequiredCount = reqKills or LockedStage[10] or 8
@@ -1654,17 +1735,11 @@ local function Step()
 
         LocalKillCount = 0
         CountedDeadMobs = {}
-        InvalidateQuestCache()
-        QuestStartAttempts = 1
-        NextQuestRetryAt = os.clock() + (Config.QuestVerifyWindow / math.max(Config.QuestStartRetries, 1))
         QuestVerifyDeadline = os.clock() + Config.QuestVerifyWindow
         QuestState = "VERIFYING_QUEST"
         return
     end
 
-    -- =========================================================================
-    -- STATE 3: VERIFYING_QUEST (Check All ScreenGuis OR Transition via Hybrid Tracker)
-    -- =========================================================================
     if QuestState == "VERIFYING_QUEST" then
         questVisible, _, curKills, reqKills = ReadQuestProgress(LockedStage)
 
@@ -1680,23 +1755,6 @@ local function Step()
             return
         end
 
-        -- Retry StartQuest kalau UI belum muncul (kadang request pertama tidak diterima server)
-        if QuestStartAttempts < Config.QuestStartRetries
-            and os.clock() >= NextQuestRetryAt
-            and os.clock() < QuestVerifyDeadline then
-            QuestStartAttempts += 1
-            NextQuestRetryAt = os.clock() + (Config.QuestVerifyWindow / math.max(Config.QuestStartRetries, 1))
-            InvalidateQuestCache()
-            SetStatus(string.format("Retry quest (%d/%d)...", QuestStartAttempts, Config.QuestStartRetries))
-            pcall(function()
-                CommF:InvokeServer("StartQuest", LockedStage[4], LockedStage[5])
-            end)
-            return
-        end
-
-        -- Seamless Non-Blocking Transition:
-        -- If the player's UI uses a hidden/minimal container not exposed in standard frames after 0.9s,
-        -- do NOT freeze at the Quest NPC! Lock the stage's exact target count and transition to FARMING.
         if os.clock() >= QuestVerifyDeadline then
             UIWasConfirmedVisible = false
             QuestCurrentCount = 0
@@ -1713,9 +1771,6 @@ local function Step()
         return
     end
 
-    -- =========================================================================
-    -- STATE 4: FARMING (Farm Target NPCs & Track Progress Until 100% Completed)
-    -- =========================================================================
     if QuestState == "FARMING" then
         questVisible, _, curKills, reqKills = ReadQuestProgress(LockedStage)
 
@@ -1726,37 +1781,26 @@ local function Step()
                 QuestRequiredCount = reqKills
             end
         else
-            -- If UI was confirmed visible earlier and now closed -> server completed the quest!
             if UIWasConfirmedVisible then
+                BringAnchorPos = nil
                 QuestCompletionStartedAt = os.clock()
                 QuestState = "VERIFYING_COMPLETION"
                 SetStatus("Quest completed! Verifying...")
                 return
             end
 
-            -- Fallback Hybrid Kill Tracker mode (when UI frame is hidden/minimal)
             QuestCurrentCount = LocalKillCount
             if QuestRequiredCount <= 0 then
                 QuestRequiredCount = LockedStage[10] or 8
             end
 
             if QuestCurrentCount >= QuestRequiredCount then
+                BringAnchorPos = nil
                 QuestCompletionStartedAt = os.clock()
                 QuestState = "VERIFYING_COMPLETION"
                 SetStatus("All target NPCs defeated! Completing...")
                 return
             end
-        end
-
-        -- Watchdog anti-macet: kalau tidak ada progres kill terlalu lama, reset & ambil quest ulang
-        if LastProgressAt == 0 or QuestCurrentCount ~= LastProgressValue then
-            LastProgressAt = os.clock()
-            LastProgressValue = QuestCurrentCount
-        elseif os.clock() - LastProgressAt > Config.StuckTimeout then
-            SetStatus("Macet tanpa progres, reset quest...")
-            AbandonQuest()
-            ResetQuestFSM()
-            return
         end
 
         SetProgressText(string.format("%s (%d/%d)", LockedStage[3], QuestCurrentCount, QuestRequiredCount))
@@ -1772,9 +1816,6 @@ local function Step()
         return
     end
 
-    -- =========================================================================
-    -- STATE 5: VERIFYING_COMPLETION (Confirm Quest Completed Before Next Quest)
-    -- =========================================================================
     if QuestState == "VERIFYING_COMPLETION" then
         questVisible, _, curKills, reqKills = ReadQuestProgress(LockedStage)
 
@@ -1800,18 +1841,17 @@ end
 
 task.spawn(function()
     while Alive do
-        local interval = Config.FastAttack and Config.AttackInterval or 0.28
+        local interval = Config.FastAttack and Config.AttackInterval or 0.25
         task.wait(interval)
 
-        if Running and QuestState == "FARMING" and CurrentMob and CurrentMob.Parent then
+        if Running and (QuestState == "FARMING" or QuestState == "SEA2_QUEST") and CurrentMob and CurrentMob.Parent then
             pcall(function()
                 local char, hum, root = GetCharacter()
                 local mobHum = CurrentMob:FindFirstChildOfClass("Humanoid")
                 local mobRoot = CurrentMob:FindFirstChild("HumanoidRootPart")
 
                 if char and hum and root and mobHum and mobRoot and mobHum.Health > 0 then
-                    -- Batas jarak serang mengikuti ketinggian avatar
-                    if (root.Position - mobRoot.Position).Magnitude <= (Config.HoverHeight + 30) then
+                    if (root.Position - mobRoot.Position).Magnitude <= (Config.HoverHeight + 35) then
                         local weapon = EquipWeapon(char, hum)
                         FireAttackOnce(char, root, weapon)
                     end
@@ -1833,6 +1873,7 @@ local function SetRunning(state)
     if not state then
         CancelMove()
         DisableStabilizer()
+        BringAnchorPos = nil
         SetStatus("Stopped")
     else
         ResetQuestFSM()
@@ -1860,7 +1901,16 @@ BringMobBtn.MouseButton1Click:Connect(function()
     BringMobBtn.BackgroundColor3 = Config.BringMob and Theme.Green or Theme.MutedBtn
 end)
 
--- Dragging untuk Main Panel & Floating Toggle Button (Support PC & Mobile)
+AutoSea2Btn.MouseButton1Click:Connect(function()
+    Config.AutoSea2 = not Config.AutoSea2
+    AutoSea2Btn.Text = Config.AutoSea2 and "Auto Sea 2: ON" or "Auto Sea 2: OFF"
+    AutoSea2Btn.BackgroundColor3 = Config.AutoSea2 and Theme.Green or Theme.MutedBtn
+end)
+
+RedeemBtn.MouseButton1Click:Connect(function()
+    RedeemAllCodes()
+end)
+
 local draggingPanel = false
 local panelDragStart
 local panelStartPos
@@ -1939,7 +1989,6 @@ UISInputChangedConn = UIS.InputChanged:Connect(function(input)
     end
 end)
 
--- Shortcut keyboard PC untuk buka/tutup UI
 UISInputBeganConn = UIS.InputBegan:Connect(function(input, gameProcessed)
     if gameProcessed then return end
     if input.KeyCode == Config.ToggleKey then
@@ -1964,18 +2013,9 @@ env.BFAutoFarmStop = function()
     DisableStabilizer()
     StopBackgroundServices()
 
-    if UISInputChangedConn then
-        UISInputChangedConn:Disconnect()
-        UISInputChangedConn = nil
-    end
-    if UISInputBeganConn then
-        UISInputBeganConn:Disconnect()
-        UISInputBeganConn = nil
-    end
-    if IdledConn then
-        IdledConn:Disconnect()
-        IdledConn = nil
-    end
+    if UISInputChangedConn then UISInputChangedConn:Disconnect(); UISInputChangedConn = nil end
+    if UISInputBeganConn then UISInputBeganConn:Disconnect(); UISInputBeganConn = nil end
+    if IdledConn then IdledConn:Disconnect(); IdledConn = nil end
 
     if GUI then
         GUI:Destroy()
@@ -1996,6 +2036,7 @@ end
 
 local Remotes = RS:WaitForChild("Remotes", 30)
 CommF = Remotes and Remotes:WaitForChild("CommF_", 30)
+RedeemRemote = Remotes and Remotes:FindFirstChild("Redeem")
 
 if not CommF then
     SetStatus("Remote CommF_ unavailable")
@@ -2023,7 +2064,7 @@ SetStatus("Ready")
 
 task.spawn(function()
     while Alive do
-        task.wait(0.08)
+        task.wait(0.03)
 
         if Running then
             local ok, err = pcall(Step)
@@ -2035,4 +2076,4 @@ task.spawn(function()
     end
 end)
 
-print("[TineHub] First Sea 1-700 Auto Farm loaded (v2: bugfix + speed)")
+print("[TineHub] First Sea 1-700 + Auto Sea 2 + Redeem Codes loaded")
