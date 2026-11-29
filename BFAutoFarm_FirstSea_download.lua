@@ -1,5 +1,5 @@
 --[[
-    TINE HUB - BLOX FRUITS AUTO LEVEL (SEA 1, SEA 2 & SEA 3: LV 1-2800) [V7 FISHMAN WHIRLPOOL & AUTO-RESPAWN FIX]
+    TINE HUB - BLOX FRUITS AUTO LEVEL (SEA 1, SEA 2 & SEA 3: LV 1-2800) [V8 NETWORK-OWNER BRINGMOB & ANTI-STUCK NPC FIX]
     Single File | Multi-PlaceId + Map Sea Detection | Weapon Switcher (Melee / Sword)
     Auto Stats Switcher (Melee / Sword / OFF) | Cached FastAttack | Heartbeat BringMob
     Fast FSM | Auto Sea 2 Quest | Auto Sea 3 Quest | Full Sea 1/2/3 DB | Redeem All Codes
@@ -53,7 +53,11 @@ local Config = {
     HoverMax = 40,
     HoverStep = 5,
 
-    BringMobRadius = 300,
+    BringMobRadius = 230,       -- Radius aman agar tetap masuk Network Ownership server (anti ghost/desync NPC)
+    MaxHitBatch = 10,           -- Batas jumlah mob per paket RegisterHit agar tidak ditolak server
+    StuckResyncDelay = 1.6,     -- Detik tanpa pengurangan HP sebelum release BringMob & resync posisi asli server
+    StuckSkipDelay = 3.4,       -- Detik tanpa pengurangan HP sebelum blacklist sementara NPC yang nge-bug
+    StuckBlacklistTime = 12.0,  -- Durasi skip NPC bermasalah (detik)
 
     FastAttack = true,
     BringMob = true,
@@ -253,6 +257,16 @@ local CharAddedConn = nil
 local UISInputChangedConn = nil
 local UISInputBeganConn = nil
 local IdledConn = nil
+
+-- Anti-desync & Stuck NPC Watchdog state
+local NoBringMobs = {}       -- [Model] = expireTimestamp (dilepas dari BringMob agar server resync posisi aslinya)
+local StuckMobBlacklist = {} -- [Model] = expireTimestamp (diskip sementara jika 0 damage / NPC bug server)
+local TargetTrack = {
+    mob = nil,
+    lastHp = 0,
+    lastDamageAt = 0,
+    resyncTried = false,
+}
 
 -- Cache tables
 local SpawnNodesCache = {}
@@ -1473,29 +1487,127 @@ local function NameMatches(instanceName, mobName)
     return false
 end
 
+local function PruneMobWatchTables()
+    local now = os.clock()
+    for mobObj, exp in pairs(NoBringMobs) do
+        if not mobObj.Parent or now >= exp then
+            NoBringMobs[mobObj] = nil
+        end
+    end
+    for mobObj, exp in pairs(StuckMobBlacklist) do
+        if not mobObj.Parent or now >= exp then
+            StuckMobBlacklist[mobObj] = nil
+        end
+    end
+end
+
+local function IsMobBlacklisted(mob)
+    local exp = StuckMobBlacklist[mob]
+    if not exp then return false end
+    if os.clock() >= exp then
+        StuckMobBlacklist[mob] = nil
+        return false
+    end
+    return true
+end
+
+local function IsMobNoBring(mob)
+    local exp = NoBringMobs[mob]
+    if not exp then return false end
+    if os.clock() >= exp then
+        NoBringMobs[mob] = nil
+        return false
+    end
+    return true
+end
+
+-- Audit Fix (V8): Cek Network Ownership secara akurat sebelum memindahkan CFrame mob
+-- Mencegah bug "NPC ke-7 diam saja & tidak bisa di-hit" akibat client-only teleport desync!
+local function IsNetworkOwnerSafe(part)
+    if not part or not part.Parent then return false end
+    if typeof(isnetworkowner) == "function" then
+        local ok, owned = pcall(isnetworkowner, part)
+        if ok then
+            return owned == true
+        end
+    end
+    -- Fallback native Roblox: ReceiveAge == 0 berarti part disimulasikan oleh client lokal
+    local okAge, age = pcall(function()
+        return part.ReceiveAge
+    end)
+    if okAge and typeof(age) == "number" then
+        return age == 0
+    end
+    -- Fallback terakhir bila executor membatasi keduanya: hanya tarik mob yang sangat dekat
+    local _, _, root = GetCharacter()
+    if root then
+        return (root.Position - part.Position).Magnitude <= 140
+    end
+    return false
+end
+
+local function ReleaseMobPhysics(mob, noBringDuration)
+    if not mob then return end
+    if noBringDuration and noBringDuration > 0 then
+        NoBringMobs[mob] = os.clock() + noBringDuration
+    end
+    local mobHum = mob:FindFirstChildOfClass("Humanoid")
+    local mobRoot = mob:FindFirstChild("HumanoidRootPart")
+    pcall(function()
+        if mobHum and mobHum.Health > 0 and mobHum.WalkSpeed == 0 then
+            mobHum.WalkSpeed = 16
+            mobHum.JumpPower = 50
+        end
+        if mobRoot then
+            mobRoot.AssemblyLinearVelocity = Vector3.zero
+            mobRoot.AssemblyAngularVelocity = Vector3.zero
+        end
+    end)
+end
+
+local function ResetTargetTrack(mob, hp)
+    TargetTrack.mob = mob
+    TargetTrack.lastHp = hp or 0
+    TargetTrack.lastDamageAt = os.clock()
+    TargetTrack.resyncTried = false
+end
+
 local function FindNearestMob(mobName, root)
     local enemies = workspace:FindFirstChild("Enemies")
     if not enemies or not root then return nil end
 
-    local nearest = nil
-    local shortest = math.huge
+    PruneMobWatchTables()
+
+    local nearestOwned = nil
+    local shortestOwned = math.huge
+    local nearestAny = nil
+    local shortestAny = math.huge
 
     for _, mob in ipairs(enemies:GetChildren()) do
-        if NameMatches(mob.Name, mobName) then
+        if NameMatches(mob.Name, mobName) and not IsMobBlacklisted(mob) then
             local mobHum = mob:FindFirstChildOfClass("Humanoid")
             local mobRoot = mob:FindFirstChild("HumanoidRootPart")
 
             if mobHum and mobRoot and mobHum.Health > 0 then
                 local distance = (root.Position - mobRoot.Position).Magnitude
-                if distance < shortest then
-                    shortest = distance
-                    nearest = mob
+                if IsNetworkOwnerSafe(mobRoot) and distance < shortestOwned then
+                    shortestOwned = distance
+                    nearestOwned = mob
+                end
+                if distance < shortestAny then
+                    shortestAny = distance
+                    nearestAny = mob
                 end
             end
         end
     end
 
-    return nearest
+    -- Prioritaskan mob yang sudah owned jika jaraknya wajar, kalau tidak langsung terbang ke mob terdekat
+    -- agar avatar mendekati posisi asli server mob tersebut dan otomatis mengambil alih Network Ownership
+    if nearestOwned and (not nearestAny or shortestOwned <= shortestAny + 80) then
+        return nearestOwned
+    end
+    return nearestAny
 end
 
 local function BringNearbyMobs(mobName, targetPos)
@@ -1507,25 +1619,36 @@ local function BringNearbyMobs(mobName, targetPos)
     local anchorCF = SafeUprightCF(targetPos)
 
     for _, mob in ipairs(enemies:GetChildren()) do
-        if NameMatches(mob.Name, mobName) then
+        if NameMatches(mob.Name, mobName) and not IsMobBlacklisted(mob) and not IsMobNoBring(mob) then
             local mobHum = mob:FindFirstChildOfClass("Humanoid")
             local mobRoot = mob:FindFirstChild("HumanoidRootPart")
 
             if mobHum and mobRoot and mobHum.Health > 0 then
                 local dist = (mobRoot.Position - targetPos).Magnitude
                 if dist <= Config.BringMobRadius then
-                    pcall(function()
-                        if dist > 2 then
-                            mobRoot.CFrame = anchorCF
-                        end
-                        mobRoot.CanCollide = false
-                        mobRoot.AssemblyLinearVelocity = Vector3.zero
-                        mobRoot.AssemblyAngularVelocity = Vector3.zero
-                        if mobHum.WalkSpeed ~= 0 then
-                            mobHum.WalkSpeed = 0
-                            mobHum.JumpPower = 0
-                        end
-                    end)
+                    -- KRITIS: Hanya tarik mob yang benar-benar kita miliki Network Ownership-nya!
+                    -- Mob yang tidak owned TIDAK disentuh CFrame-nya agar tidak jadi ghost/desync di client;
+                    -- setelah mob lain mati, avatar akan terbang ke posisi server asli mob itu untuk mengambil ownership.
+                    if IsNetworkOwnerSafe(mobRoot) then
+                        pcall(function()
+                            if dist > 2.5 then
+                                mobRoot.CFrame = anchorCF
+                            end
+                            mobRoot.CanCollide = false
+                            mobRoot.AssemblyLinearVelocity = Vector3.zero
+                            mobRoot.AssemblyAngularVelocity = Vector3.zero
+                            if mobHum.WalkSpeed ~= 0 then
+                                mobHum.WalkSpeed = 0
+                                mobHum.JumpPower = 0
+                            end
+                        end)
+                    elseif mobHum.WalkSpeed == 0 then
+                        -- Jika ownership sempat lepas di tengah fight, pulihkan WalkSpeed agar tidak freeze di client
+                        pcall(function()
+                            mobHum.WalkSpeed = 16
+                            mobHum.JumpPower = 50
+                        end)
+                    end
                 end
             end
         end
@@ -1700,6 +1823,7 @@ local function ResetQuestFSM()
     QuestState = "IDLE"
     LockedStage = nil
     CurrentMob = nil
+    ResetTargetTrack(nil, 0)
     BringAnchorPos = nil
     BringTargetName = nil
     QuestCurrentCount = 0
@@ -1755,6 +1879,7 @@ local function StartBackgroundServices()
             pcall(function()
                 if typeof(sethiddenproperty) == "function" then
                     sethiddenproperty(LP, "SimulationRadius", math.huge)
+                    pcall(sethiddenproperty, LP, "MaxSimulationRadius", math.huge)
                 end
             end)
         end)
@@ -1928,30 +2053,52 @@ local function EnableHaki(char)
     end)
 end
 
-local function GetBladeHits(root, maxRadius)
-    local targets = {}
+local function GetBladeHits(root, maxRadius, priorityMob)
+    local candidates = {}
     local enemies = workspace:FindFirstChild("Enemies")
-    if not enemies or not root then return targets end
+    if not enemies or not root then return {} end
 
     local limit = maxRadius or 60
     local rootPos = root.Position
 
     for _, mob in ipairs(enemies:GetChildren()) do
-        local mobHum = mob:FindFirstChildOfClass("Humanoid")
-        local mobRoot = mob:FindFirstChild("HumanoidRootPart")
+        if not IsMobBlacklisted(mob) or mob == priorityMob then
+            local mobHum = mob:FindFirstChildOfClass("Humanoid")
+            local mobRoot = mob:FindFirstChild("HumanoidRootPart")
 
-        if mobHum and mobRoot and mobHum.Health > 0 then
-            if (rootPos - mobRoot.Position).Magnitude <= limit then
-                local head = mob:FindFirstChild("Head") or mobRoot
-                table.insert(targets, {mob, head})
+            if mobHum and mobRoot and mobHum.Health > 0 then
+                local dist = (rootPos - mobRoot.Position).Magnitude
+                if dist <= limit then
+                    local hitPart = mob:FindFirstChild("Head") or mobRoot
+                    local owned = IsNetworkOwnerSafe(mobRoot)
+                    local isPrio = (mob == priorityMob)
+                    table.insert(candidates, {
+                        mob = mob,
+                        part = hitPart,
+                        dist = dist,
+                        prio = isPrio and 0 or (owned and 1 or 2),
+                    })
+                end
             end
         end
     end
 
+    table.sort(candidates, function(a, b)
+        if a.prio ~= b.prio then
+            return a.prio < b.prio
+        end
+        return a.dist < b.dist
+    end)
+
+    local targets = {}
+    local maxBatch = Config.MaxHitBatch or 10
+    for i = 1, math.min(#candidates, maxBatch) do
+        table.insert(targets, {candidates[i].mob, candidates[i].part})
+    end
     return targets
 end
 
-local function FireAttackOnce(char, root, weapon)
+local function FireAttackOnce(char, root, weapon, forceFallback)
     local now = os.clock()
     local minGap = Config.FastAttack and Config.AttackInterval or 0.22
     if now - LastAttackAt < minGap then
@@ -1963,7 +2110,7 @@ local function FireAttackOnce(char, root, weapon)
 
     if Config.FastAttack and NetRegisterAttack and NetRegisterHit then
         pcall(function()
-            local hits = GetBladeHits(root, Config.HoverHeight + 45)
+            local hits = GetBladeHits(root, Config.HoverHeight + 45, CurrentMob)
             if #hits > 0 then
                 NetRegisterAttack:FireServer(0)
                 NetRegisterHit:FireServer(hits[1][2], hits)
@@ -1987,7 +2134,9 @@ local function FireAttackOnce(char, root, weapon)
         end
     end
 
-    if not hitFired then
+    -- Jika RegisterHit tidak terpanggil ATAU HP target tidak berkurang (forceFallback),
+    -- ikut aktifkan ayunan senjata normal + VirtualUser sebagai backup
+    if (not hitFired) or forceFallback then
         if weapon and weapon.Parent == char then
             pcall(function() weapon:Activate() end)
         end
@@ -2848,7 +2997,7 @@ local function FarmStageMobs(stage, level, char, hum, root)
     local weapon = EquipWeapon(char, hum)
 
     local mob = CurrentMob
-    if mob and mob.Parent then
+    if mob and mob.Parent and not IsMobBlacklisted(mob) then
         local mh = mob:FindFirstChildOfClass("Humanoid")
         local mr = mob:FindFirstChild("HumanoidRootPart")
         if not mh or not mr or mh.Health <= 0 or not NameMatches(mob.Name, stage[3]) then
@@ -2861,12 +3010,19 @@ local function FarmStageMobs(stage, level, char, hum, root)
     if not mob then
         mob = FindNearestMob(stage[3], root)
         CurrentMob = mob
+        if mob then
+            local mh = mob:FindFirstChildOfClass("Humanoid")
+            ResetTargetTrack(mob, mh and mh.Health or 0)
+        else
+            ResetTargetTrack(nil, 0)
+        end
     end
 
     if not mob then
         CurrentMob = nil
         BringAnchorPos = nil
         BringTargetName = nil
+        ResetTargetTrack(nil, 0)
         SetStatus(string.format("Finding %s (%d/%d)", stage[3], QuestCurrentCount, QuestRequiredCount))
 
         local nodes = GetSpawnNodes(stage)
@@ -2885,15 +3041,27 @@ local function FarmStageMobs(stage, level, char, hum, root)
 
     local mobRoot = mob:FindFirstChild("HumanoidRootPart")
     local mobHum = mob:FindFirstChildOfClass("Humanoid")
-    if not mobRoot or not mobHum then
+    if not mobRoot or not mobHum or mobHum.Health <= 0 then
         CurrentMob = nil
         BringAnchorPos = nil
         BringTargetName = nil
+        ResetTargetTrack(nil, 0)
         return
     end
 
+    -- Sinkronisasi tracker HP untuk target aktif
+    if TargetTrack.mob ~= mob then
+        ResetTargetTrack(mob, mobHum.Health)
+    elseif mobHum.Health < TargetTrack.lastHp then
+        TargetTrack.lastHp = mobHum.Health
+        TargetTrack.lastDamageAt = os.clock()
+        TargetTrack.resyncTried = false
+    end
+
     local mobPos = mobRoot.Position
-    local hoverPos = Vector3.new(mobPos.X, mobPos.Y + Config.HoverHeight, mobPos.Z)
+    -- Jika sedang tahap resync (Stage 1), turunkan sedikit hover (maks 12 studs) supaya kepemilikan & hitbox makin dekat
+    local activeHover = TargetTrack.resyncTried and math.min(Config.HoverHeight, 12) or Config.HoverHeight
+    local hoverPos = Vector3.new(mobPos.X, mobPos.Y + activeHover, mobPos.Z)
     local hoverCF = SafeUprightCF(hoverPos)
 
     local distToHover = (root.Position - hoverPos).Magnitude
@@ -2902,13 +3070,15 @@ local function FarmStageMobs(stage, level, char, hum, root)
         SetStatus(string.format("Moving to %s (%d/%d)", stage[3], QuestCurrentCount, QuestRequiredCount))
         MoveTo(hoverCF, function()
             if not Running or not Alive then return true end
-            if not mob.Parent or mobHum.Health <= 0 then return true end
+            if not mob.Parent or mobHum.Health <= 0 or IsMobBlacklisted(mob) then return true end
             local _, _, r = GetCharacter()
-            if r and (r.Position - mobRoot.Position).Magnitude <= (Config.HoverHeight + 18) then
+            if r and (r.Position - mobRoot.Position).Magnitude <= (activeHover + 18) then
                 return true
             end
             return false
         end)
+        -- Reset timer damage saat baru tiba di lokasi mob agar waktu terbang tidak terhitung sebagai stuck
+        TargetTrack.lastDamageAt = os.clock()
     end
 
     char, hum, root = GetCharacter()
@@ -2916,17 +3086,55 @@ local function FarmStageMobs(stage, level, char, hum, root)
         CurrentMob = nil
         BringAnchorPos = nil
         BringTargetName = nil
+        ResetTargetTrack(nil, 0)
         return
     end
+
+    -- ========== 2-STAGE STUCK / DESYNC NPC WATCHDOG ==========
+    local noDamageElapsed = os.clock() - TargetTrack.lastDamageAt
+
+    -- Stage 1: Setelah 1.6 detik 0 damage -> lepas BringMob pada NPC ini agar server snap balik ke posisi aslinya
+    if not TargetTrack.resyncTried and noDamageElapsed >= Config.StuckResyncDelay then
+        TargetTrack.resyncTried = true
+        BringAnchorPos = nil
+        ReleaseMobPhysics(mob, 8.0)
+        SetStatus(string.format("Resyncing stuck %s...", stage[3]))
+        -- Paksa klaim SimulationRadius & beri jeda singkat agar posisi server asli tereplikasi
+        pcall(function()
+            if typeof(sethiddenproperty) == "function" then
+                sethiddenproperty(LP, "SimulationRadius", math.huge)
+                pcall(sethiddenproperty, LP, "MaxSimulationRadius", math.huge)
+            end
+        end)
+        task.wait(0.35)
+        return
+    end
+
+    -- Stage 2: Jika setelah resync tetap 0 damage sampai 3.4 detik -> skip sementara NPC yang bug di server
+    if TargetTrack.resyncTried and noDamageElapsed >= Config.StuckSkipDelay then
+        ReleaseMobPhysics(mob, Config.StuckBlacklistTime)
+        StuckMobBlacklist[mob] = os.clock() + Config.StuckBlacklistTime
+        CurrentMob = nil
+        BringAnchorPos = nil
+        BringTargetName = nil
+        ResetTargetTrack(nil, 0)
+        SetStatus(string.format("Skipped bugged %s, switching target...", stage[3]))
+        return
+    end
+    -- =========================================================
 
     CancelMove()
     EnableStabilizer(root)
 
     local latestMobPos = mobRoot.Position
-    BringTargetName = stage[3]
-    BringAnchorPos = latestMobPos
+    if not IsMobNoBring(mob) then
+        BringTargetName = stage[3]
+        BringAnchorPos = latestMobPos
+    else
+        BringAnchorPos = nil
+    end
 
-    local lockCF = SafeUprightCF(Vector3.new(latestMobPos.X, latestMobPos.Y + Config.HoverHeight, latestMobPos.Z))
+    local lockCF = SafeUprightCF(Vector3.new(latestMobPos.X, latestMobPos.Y + activeHover, latestMobPos.Z))
     if IsValidCFrame(lockCF) then
         root.CFrame = lockCF
     end
@@ -3225,7 +3433,8 @@ task.spawn(function()
                 if char and hum and root and mobHum and mobRoot and mobHum.Health > 0 then
                     if (root.Position - mobRoot.Position).Magnitude <= (Config.HoverHeight + 35) then
                         local weapon = EquipWeapon(char, hum)
-                        FireAttackOnce(char, root, weapon)
+                        local needFallback = (TargetTrack.mob == CurrentMob) and ((os.clock() - TargetTrack.lastDamageAt) >= 0.7)
+                        FireAttackOnce(char, root, weapon, needFallback)
                     end
                 end
             end)
@@ -3530,4 +3739,4 @@ task.spawn(function()
     end
 end)
 
-print(string.format("[TineHub] Auto Farm v7 loaded (Sea %d | PlaceId %d | Weapon %s)", CurrentSea, game.PlaceId, Config.WeaponType))
+print(string.format("[TineHub] Auto Farm v8 loaded (Sea %d | PlaceId %d | Weapon %s)", CurrentSea, game.PlaceId, Config.WeaponType))
