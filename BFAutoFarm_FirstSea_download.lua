@@ -1,10 +1,10 @@
 --[[
-    TINE HUB - BLOX FRUITS AUTO LEVEL (SEA 1, SEA 2 & SEA 3: LV 1-2800) [V21 FINAL AUDITED - ZERO-BUG & ZERO-MISS 1-2800]
-    Single File | < 25 Top-Level Locals | Pure ASCII | Force-Clean Old UI | 50Hz Fast FSM
-    Fixed Hit Registration: Head/Limb Priority + <=58-Stud Server Cap + 0.08s Anti-Throttle + Auto SessionID & Direct-M1 Fallback
-    Fixed BringMob Anchor Drift (Never Hovers Over Empty Spot) | Dark Step & Weapon Fallback | Safe BusyKeyInteract Guard
-    Auto-Execute Ready (autoexec + queue_on_teleport Sea 1->2->3) | Infinite-Safe Marine/Pirate Auto-Boot + Auto-Save JSON
-    Adaptive Speed Selector (Fast/Turbo/Safe) | Context-Aware Anti-Stuck | Low-HP Auto-Evade | Sea 2 Key/Door/TP Fixed
+    TINE HUB - BLOX FRUITS AUTO LEVEL (SEA 1, SEA 2 & SEA 3: LV 1-2800) [V26 FINAL PERFECTED EDITION]
+    Single File | < 25 Top-Level Locals | Pure ASCII | Force-Clean Old UI | Zero-Lag O(1) RichText-Safe Quest Engine
+    3-Mode Self-Locking Zero-Miss Hit Engine + Instant M1-Off Support + Safe Back-Facing Direct-M1
+    True 2-Leg Obstacle-Clearance Cruise + Indoor-Safe Recovery + Clean Cancel-Arrival Handshake
+    Deadlock-Proof Quest Verification (Auto-Abandon Stale Server Quests) | Real-Damage Anti-Stuck Watchdog
+    Exact 2:1 Proportional Auto-Stats | Live-First 3-Tier NPC Resolver | Multi-Touch Safe Viewport-Clamped Mobile UI
 
     COORDINATE / BUILD NOTE:
     Koordinat CFrame di Config & SeaDB bersifat update-dependent (terutama jika ada map rework).
@@ -24,7 +24,6 @@ local UIS = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
 local HttpService = game:GetService("HttpService")
 
--- Aman untuk folder autoexec: tunggu LocalPlayer benar-benar siap saat baru masuk server
 local LP = Players.LocalPlayer
 while not LP do
     task.wait(0.1)
@@ -63,14 +62,8 @@ local Config = {
         Sea3 = { 7449423635, 100117331123089 },
     },
 
-    UniverseId = 994732206,    -- Blox Fruits UniverseId (aman ditaruh di folder autoexec)
     MaxLevel = { Sea1 = 700, Sea2 = 1500, Sea3 = 2800 },
-
-    Team = "Pirates",          -- "Pirates" atau "Marines" (otomatis dipilih saat opsi muncul!)
-    AutoTeam = true,           -- Otomatis pilih Marine/Pirate saat masuk layar pemilihan tim
-    AutoExecute = true,        -- Otomatis re-execute saat pindah Sea / Teleport (via queue_on_teleport)
-    AutoExecUrl = "",          -- Opsional: isi URL raw GitHub file ini (atau set getgenv().TineHubUrl di loader)
-    ConfigFile = "tine_hub_v21_cfg.json",
+    ConfigFile = "tine_hub_v26_cfg.json",
 
     WeaponType = "Melee",      -- "Melee" / "Sword"
     AutoStatsMode = "Melee",   -- "Melee" / "Melee+Def" / "Sword" / "Sword+Def" / "OFF"
@@ -85,7 +78,10 @@ local Config = {
     HoverMax = 35,
     HoverStep = 5,
 
-    BringMobRadius = 280,      -- Radius tarik lebih luas (tetap aman via cek Network Ownership)
+    BringMobRadius = 240,      -- Radius tarik aman (anti nyangkut tembok Factory/Cursed Ship)
+    BringMobMaxDY = 60,        -- Batas beda ketinggian Y agar tidak menarik mob lintas lantai/tebing
+    BringMobInterval = 0.06,   -- 16Hz BringMob (halus & hemat CPU/GC di mobile)
+    DeathMonitorInterval = 0.10,-- 10Hz DeathMonitor (bebas lag alokasi string 60 FPS)
     MaxHitBatch = 16,          -- Hit hingga 16 mob sekaligus per paket RegisterHit
     MaxHitRadius = 58,         -- Batas aman validasi jarak server Blox Fruits (<= 60 studs)
     StuckResyncDelay = 2.2,
@@ -114,11 +110,11 @@ local Config = {
     SimRadiusInterval = 0.9,
     QuestProgressPollTTL = 1.2,
 
-    QuestSettleDelay = 0.06,   -- Minimal jeda di NPC agar langsung ambil quest
-    QuestVerifyWindow = 0.85,  -- Cepat verifikasi quest (langsung keluar begitu UI muncul)
+    QuestSettleDelay = 0.20,   -- Jeda sinkronisasi posisi server di NPC agar StartQuest tidak ditolak saat ping tinggi
+    QuestVerifyWindow = 1.50,  -- Jendela verifikasi aman untuk Sea 3 tanpa retry spam
     MaxQuestTakeRetries = 3,
     QuestCompleteDelay = 0.04, -- Hampir 0 jeda setelah quest selesai -> langsung terbang ke NPC!
-    NoMobRecoveryTime = 6.0,
+    NoMobRecoveryTime = 10.0,
 
     StartMinimized = false,
     ToggleKey = Enum.KeyCode.RightShift,
@@ -160,7 +156,6 @@ local Config = {
         DonSwanCF           = CFrame.new(2288.802, 15.187, 863.034),
         KingRedHeadCF       = CFrame.new(-1926.322, 11.830, 1738.309),
         MrCaptainCF         = CFrame.new(-2075, 38, -508),
-        RipIndraWaitCF      = CFrame.new(-1926.322, 30.0, 1738.309),
         ColosseumPlateOrder = { "Y", "Z", "X", "N", "M", "B", "C", "F" },
     },
 
@@ -246,12 +241,26 @@ local State = {
     Sea2DoorAttempts = 0,
     ForceUnstuckRequested = false,
     BusyKeyInteract = false,
-    TeleportQueued = false,
+    IsEvading = false,
+    EvadeBaseY = nil,
+    NextBringAt = 0,
+    NextDeathScanAt = 0,
+    LastSubmergedRespawnAt = 0,
+    NameMatchCache = {},
     HitMode = 1,
+    ConfirmedHitMode = nil,
     DirectM1Mode = false,
     NetHitConfirmed = false,
+    StatPending = false,
     LastHitModeSwapAt = 0,
     LastVUClickAt = 0,
+    LastStreamAt = 0,
+    LastStreamPos = nil,
+    NextFallbackQuestScanAt = 0,
+    CachedAltQuestFrame = nil,
+    LastStatusText = "",
+    LastProgressText = "",
+    LastLevelText = "",
     NextCombatRetryAt = 0,
     NextNetResolveAt = 0,
     MoveActive = false,
@@ -265,7 +274,7 @@ local State = {
     NetRegisterAttack = nil,
     NetRegisterHit = nil,
 
-    TargetTrack = { mob = nil, lastHp = 0, lastDamageAt = 0, resyncTried = false },
+    TargetTrack = { mob = nil, lastHp = 0, lastDamageAt = 0, lastRealDamageAt = 0, resyncTried = false },
     NoBringMobs = {},
     StuckMobBlacklist = {},
     EngagedMobs = {},
@@ -288,7 +297,7 @@ local State = {
 local Conn = {
     Noclip = nil, CombatLock = nil, SimRadius = nil, DeathMonitor = nil,
     BringMob = nil, CharAdded = nil, CharDescAdd = nil, CharDescRem = nil,
-    UISChanged = nil, UISBegan = nil, Idled = nil, OnTeleport = nil,
+    UISChanged = nil, UISBegan = nil, Idled = nil,
 }
 
 local UI = {}
@@ -345,23 +354,11 @@ function Core.MarkProgress(pos)
     if pos then State.ProgressAnchorPos = pos end
 end
 
--- Cek cepat apakah game ini Blox Fruits (agar aman ditaruh permanen di folder autoexec executor)
-function Core.IsBloxFruitsGame()
-    if State.CurrentSea ~= 0 then return true end
-    if game.GameId == Config.UniverseId then return true end
-    return false
-end
-
--- ================= CONFIG PERSISTENCE & AUTO-EXECUTE ENGINE =================
+-- ================= LOCAL SETTINGS PERSISTENCE =================
 
 function Core.SaveConfig()
     if typeof(writefile) ~= "function" then return end
-    local activeUrl = (typeof(env.TineHubUrl) == "string" and env.TineHubUrl ~= "") and env.TineHubUrl or Config.AutoExecUrl
     local payload = {
-        Team = Config.Team,
-        AutoTeam = Config.AutoTeam,
-        AutoExecute = Config.AutoExecute,
-        AutoExecUrl = activeUrl,
         WeaponType = Config.WeaponType,
         AutoStatsMode = Config.AutoStatsMode,
         SpeedMode = Config.SpeedMode,
@@ -377,9 +374,6 @@ function Core.SaveConfig()
 end
 
 function Core.LoadConfig()
-    if typeof(env.TineHubUrl) == "string" and env.TineHubUrl ~= "" then
-        Config.AutoExecUrl = env.TineHubUrl
-    end
     if typeof(isfile) ~= "function" or typeof(readfile) ~= "function" then return end
     pcall(function()
         if not isfile(Config.ConfigFile) then return end
@@ -388,12 +382,6 @@ function Core.LoadConfig()
         local data = HttpService:JSONDecode(raw)
         if typeof(data) ~= "table" then return end
 
-        if data.Team == "Pirates" or data.Team == "Marines" then Config.Team = data.Team end
-        if typeof(data.AutoTeam) == "boolean" then Config.AutoTeam = data.AutoTeam end
-        if typeof(data.AutoExecute) == "boolean" then Config.AutoExecute = data.AutoExecute end
-        if (Config.AutoExecUrl == "" or Config.AutoExecUrl == nil) and typeof(data.AutoExecUrl) == "string" and data.AutoExecUrl ~= "" then
-            Config.AutoExecUrl = data.AutoExecUrl
-        end
         if data.WeaponType == "Melee" or data.WeaponType == "Sword" then Config.WeaponType = data.WeaponType end
         if data.AutoStatsMode == "Melee" or data.AutoStatsMode == "Melee+Def"
             or data.AutoStatsMode == "Sword" or data.AutoStatsMode == "Sword+Def"
@@ -416,159 +404,7 @@ function Core.LoadConfig()
     end)
 end
 
-function Core.GetQueueTeleportFn()
-    if typeof(queue_on_teleport) == "function" then return queue_on_teleport end
-    if typeof(queueonteleport) == "function" then return queueonteleport end
-    if typeof(syn) == "table" and typeof(syn.queue_on_teleport) == "function" then return syn.queue_on_teleport end
-    if typeof(fluxus) == "table" and typeof(fluxus.queue_on_teleport) == "function" then return fluxus.queue_on_teleport end
-    return nil
-end
-
-function Core.QueueAutoExecute()
-    if not Config.AutoExecute or State.TeleportQueued then return false end
-    local qFn = Core.GetQueueTeleportFn()
-    if not qFn then return false end
-
-    local url = (typeof(env.TineHubUrl) == "string" and env.TineHubUrl ~= "") and env.TineHubUrl or Config.AutoExecUrl
-    if typeof(url) ~= "string" or url == "" then
-        return false
-    end
-
-    State.TeleportQueued = true
-    local safeUrl = string.gsub(url, '"', "")
-    local payload = string.format(
-        'if not game:IsLoaded() then game.Loaded:Wait() end; local e = (typeof(getgenv) == "function" and getgenv()) or _G; e.TineHubUrl = "%s"; for _ = 1, 3 do local ok, s = pcall(function() return game:HttpGet("%s?t=" .. tostring(os.time())) end); if ok and typeof(s) == "string" and #s > 100 then local f = loadstring(s); if f then f(); break end end; task.wait(1.5) end',
-        safeUrl, safeUrl
-    )
-    local ok = pcall(qFn, payload)
-    if not ok then
-        State.TeleportQueued = false
-    end
-    return ok
-end
-
-function Core.FindTeamSelectUI()
-    local pg = LP:FindFirstChild("PlayerGui")
-    if not pg then return nil, nil end
-
-    local mainGui = pg:FindFirstChild("Main")
-    local choose = mainGui and (mainGui:FindFirstChild("ChooseTeam") or mainGui:FindFirstChild("ChooseTeam", true))
-    if choose and choose:IsA("GuiObject") and Core.IsGuiHierarchyVisible(choose) then
-        return choose, mainGui
-    end
-
-    for _, gui in ipairs(pg:GetChildren()) do
-        if gui:IsA("ScreenGui") and gui.Name ~= "TineHub_AutoFarm" and gui.Enabled then
-            local ct = gui:FindFirstChild("ChooseTeam", true)
-            if ct and ct:IsA("GuiObject") and Core.IsGuiHierarchyVisible(ct) then
-                return ct, gui
-            end
-            -- Fallback universal: deteksi layar yang menampilkan tombol/opsi Marine & Pirate sekaligus
-            local hasMarine, hasPirate = false, false
-            for _, desc in ipairs(gui:GetDescendants()) do
-                if desc:IsA("GuiButton") and desc.Visible and Core.IsGuiHierarchyVisible(desc) then
-                    local nLow = string.lower(desc.Name)
-                    local tLow = desc:IsA("TextButton") and string.lower(desc.Text or "") or ""
-                    if string.find(nLow, "marine", 1, true) or string.find(tLow, "marine", 1, true) then
-                        hasMarine = true
-                    elseif string.find(nLow, "pirate", 1, true) or string.find(tLow, "pirate", 1, true) then
-                        hasPirate = true
-                    end
-                    if hasMarine and hasPirate then
-                        return gui, gui
-                    end
-                end
-            end
-        end
-    end
-    return nil, nil
-end
-
-function Core.ClickTeamButtonUI(chooseFrame, teamName)
-    if not chooseFrame or not teamName then return false end
-    local targetLow = string.lower(teamName)
-    local targetBase = (targetLow == "marines") and "marine" or "pirate"
-
-    for _, desc in ipairs(chooseFrame:GetDescendants()) do
-        if desc:IsA("GuiButton") and desc.Visible then
-            local nLow = string.lower(desc.Name)
-            local txtLow = ""
-            if desc:IsA("TextButton") then
-                txtLow = string.lower(desc.Text or "")
-            else
-                local lbl = desc:FindFirstChildWhichIsA("TextLabel", true)
-                if lbl then txtLow = string.lower(lbl.Text or "") end
-            end
-            if string.find(nLow, targetBase, 1, true) or string.find(txtLow, targetBase, 1, true) then
-                if typeof(firesignal) == "function" then
-                    pcall(firesignal, desc.MouseButton1Click)
-                    pcall(firesignal, desc.Activated)
-                elseif typeof(getconnections) == "function" then
-                    pcall(function()
-                        for _, conn in ipairs(getconnections(desc.MouseButton1Click)) do
-                            if conn and conn.Fire then conn:Fire() end
-                        end
-                    end)
-                end
-                return true
-            end
-        end
-    end
-    return false
-end
-
--- Deteksi layar pilihan Marine / Pirate saat baru masuk game, lalu otomatis pilih tim & lanjut eksekusi
-function Core.WaitAndSelectTeam()
-    if LP.Team then return true end
-
-    UI.SetStatus("Waiting Marine/Pirate screen...")
-    local startedAt = os.clock()
-    local screenDetected = false
-
-    -- Tunggu sampai layar Marine/Pirate muncul (atau 6 detik lewat), lalu terus coba pilih tim tanpa mematikan script!
-    while State.Alive and (not LP.Team) do
-        local chooseFrame = Core.FindTeamSelectUI()
-        if chooseFrame then
-            screenDetected = true
-        end
-
-        if not Config.AutoTeam then
-            UI.SetStatus("Pilih Marine / Pirate untuk mulai...")
-            task.wait(0.25)
-        elseif screenDetected or (os.clock() - startedAt) >= 6.0 then
-            UI.SetStatus("Auto-Select Team: " .. Config.Team .. "...")
-            pcall(function()
-                if State.CommF then
-                    State.CommF:InvokeServer("SetTeam", Config.Team)
-                end
-            end)
-            task.wait(0.35)
-            if LP.Team then break end
-            if chooseFrame then
-                Core.ClickTeamButtonUI(chooseFrame, Config.Team)
-            end
-            task.wait(0.35)
-        else
-            task.wait(0.2)
-        end
-    end
-
-    return LP.Team ~= nil
-end
-
 Core.LoadConfig()
-
--- Jika ditaruh di folder autoexec dan user sedang main game Roblox LAIN (bukan Blox Fruits), keluar diam-diam tanpa UI!
-if not Core.IsBloxFruitsGame() then
-    local quickDl = os.clock() + 3.0
-    while (not Core.IsBloxFruitsGame()) and os.clock() < quickDl do
-        task.wait(0.25)
-        State.CurrentSea = Core.DetectCurrentSea()
-    end
-    if not Core.IsBloxFruitsGame() then
-        return
-    end
-end
 
 -- ================= BASIC LIGHTWEIGHT UI (RINGAN UNTUK MOBILE) =================
 
@@ -649,7 +485,7 @@ function UI.Build()
 
     local main = Instance.new("Frame")
     main.Name = "MainPanel"
-    main.Size = UDim2.new(0, 240, 0, 364)
+    main.Size = UDim2.new(0, 240, 0, 330)
     main.Position = UDim2.new(0, 10, 0, 92)
     main.BackgroundColor3 = Colors.Bg
     main.BorderColor3 = Colors.Border
@@ -666,7 +502,7 @@ function UI.Build()
     header.Parent = main
     UI.Header = header
 
-    UI.TitleLabel = MakeLabel(header, UDim2.new(1, -30, 1, 0), UDim2.new(0, 6, 0, 0), "Tine Hub v21F (" .. UI.GetSeaBadgeText() .. ")", Colors.Text, 14, true)
+    UI.TitleLabel = MakeLabel(header, UDim2.new(1, -30, 1, 0), UDim2.new(0, 6, 0, 0), "Tine Hub v26 (" .. UI.GetSeaBadgeText() .. ")", Colors.Text, 14, true)
     UI.MinBtn = MakeBtn(header, UDim2.new(0, 24, 0, 24), UDim2.new(1, -24, 0, 0), "_", Colors.Btn)
     UI.MinBtn.BorderSizePixel = 0
 
@@ -686,21 +522,20 @@ function UI.Build()
     UI.NextSeaBtn  = MakeBtn(main, UDim2.new(0.5, -9, 0, 26), UDim2.new(0, 6, 0, 182), "", Colors.On)
     UI.HakiBtn     = MakeBtn(main, UDim2.new(0.5, -9, 0, 26), UDim2.new(0.5, 3, 0, 182), "", Colors.On)
 
-    UI.TeamBtn     = MakeBtn(main, UDim2.new(0.5, -9, 0, 26), UDim2.new(0, 6, 0, 214), "Team: " .. Config.Team, Colors.Btn)
-    UI.AutoExecBtn = MakeBtn(main, UDim2.new(0.5, -9, 0, 26), UDim2.new(0.5, 3, 0, 214), "", Colors.On)
+    UI.SpeedBtn    = MakeBtn(main, UDim2.new(1, -12, 0, 26), UDim2.new(0, 6, 0, 214), "Speed: " .. Config.SpeedMode .. " (" .. tostring(Config.TweenSpeed) .. ")", Colors.On)
 
-    UI.SpeedBtn    = MakeBtn(main, UDim2.new(1, -12, 0, 26), UDim2.new(0, 6, 0, 246), "Speed: " .. Config.SpeedMode .. " (" .. tostring(Config.TweenSpeed) .. ")", Colors.On)
+    UI.RedeemBtn   = MakeBtn(main, UDim2.new(0.5, -9, 0, 26), UDim2.new(0, 6, 0, 246), "Redeem Codes", Colors.Btn)
+    UI.UnstuckBtn  = MakeBtn(main, UDim2.new(0.5, -9, 0, 26), UDim2.new(0.5, 3, 0, 246), "Unstuck", Colors.Warn)
 
-    UI.RedeemBtn   = MakeBtn(main, UDim2.new(0.5, -9, 0, 26), UDim2.new(0, 6, 0, 278), "Redeem Codes", Colors.Btn)
-    UI.UnstuckBtn  = MakeBtn(main, UDim2.new(0.5, -9, 0, 26), UDim2.new(0.5, 3, 0, 278), "Unstuck", Colors.Warn)
-
-    UI.ToggleBtn   = MakeBtn(main, UDim2.new(1, -12, 0, 30), UDim2.new(0, 6, 0, 310), "STOP FARM", Colors.Stop)
-    UI.FooterLabel = MakeLabel(main, UDim2.new(1, -12, 0, 16), UDim2.new(0, 6, 0, 344), "V21 Final 1-2800 | [RightShift]", Colors.SubText, 12, false)
+    UI.ToggleBtn   = MakeBtn(main, UDim2.new(1, -12, 0, 30), UDim2.new(0, 6, 0, 278), "STOP FARM", Colors.Stop)
+    UI.FooterLabel = MakeLabel(main, UDim2.new(1, -12, 0, 16), UDim2.new(0, 6, 0, 312), "V26 Final 1-2800 | [RightShift]", Colors.SubText, 12, false)
 end
 
 UI.Build()
 
 function UI.RefreshSwitchButtons()
+    UI.WeaponBtn.Text = "Wep: " .. Config.WeaponType
+    UI.StatsBtn.Text = "Stat: " .. Config.AutoStatsMode
     UI.FastAtkBtn.Text = "FastAtk: " .. (Config.FastAttack and "ON" or "OFF")
     UI.FastAtkBtn.BackgroundColor3 = Config.FastAttack and Colors.On or Colors.Off
     UI.BringMobBtn.Text = "Bring: " .. (Config.BringMob and "ON" or "OFF")
@@ -709,9 +544,6 @@ function UI.RefreshSwitchButtons()
     UI.NextSeaBtn.BackgroundColor3 = Config.AutoNextSea and Colors.On or Colors.Off
     UI.HakiBtn.Text = "Haki: " .. (Config.AutoHaki and "ON" or "OFF")
     UI.HakiBtn.BackgroundColor3 = Config.AutoHaki and Colors.On or Colors.Off
-    UI.TeamBtn.Text = "Team: " .. Config.Team
-    UI.AutoExecBtn.Text = "AutoExec: " .. (Config.AutoExecute and "ON" or "OFF")
-    UI.AutoExecBtn.BackgroundColor3 = Config.AutoExecute and Colors.On or Colors.Off
     UI.SpeedBtn.Text = "Speed: " .. Config.SpeedMode .. " (" .. tostring(Config.TweenSpeed) .. ")"
     UI.SpeedBtn.BackgroundColor3 = (Config.SpeedMode == "Turbo") and Colors.Warn or ((Config.SpeedMode == "Fast") and Colors.On or Colors.Btn)
 end
@@ -737,8 +569,25 @@ function UI.SetUIOpen(open)
     UI.Main.Visible = open
 end
 
-function UI.SetStatus(text) UI.StatusLabel.Text = text end
-function UI.SetProgressText(text) UI.ProgressLabel.Text = "Quest: " .. text end
+function UI.SetStatus(text)
+    if text ~= State.LastStatusText then
+        State.LastStatusText = text
+        UI.StatusLabel.Text = text
+    end
+end
+function UI.SetProgressText(text)
+    local full = "Quest: " .. text
+    if full ~= State.LastProgressText then
+        State.LastProgressText = full
+        UI.ProgressLabel.Text = full
+    end
+end
+function UI.SetLevelText(text)
+    if text ~= State.LastLevelText then
+        State.LastLevelText = text
+        UI.LevelLabel.Text = text
+    end
+end
 
 UI.SetHoverHeight(Config.HoverHeight)
 UI.RefreshSwitchButtons()
@@ -823,11 +672,13 @@ function Core.CancelMove()
     end
 end
 
-function Core.ClearCombatLock()
+function Core.ClearCombatLock(keepDirectM1)
     State.CombatLockMob = nil
     State.BringAnchorPos = nil
     State.BringTargetName = nil
-    State.DirectM1Mode = false
+    if not keepDirectM1 then
+        State.DirectM1Mode = false
+    end
 end
 
 function Core.StopFarmWithMessage(msg)
@@ -843,6 +694,13 @@ end
 
 function Core.RequestStreamNear(pos)
     if not pos then return end
+    local now = os.clock()
+    if (now - State.LastStreamAt) < 4.0 then return end
+    if State.LastStreamPos and (pos - State.LastStreamPos).Magnitude < 350 then return end
+    local _, _, r = Core.GetCharacter()
+    if r and (r.Position - pos).Magnitude < 450 then return end
+    State.LastStreamAt = now
+    State.LastStreamPos = pos
     task.spawn(function()
         pcall(function()
             if typeof(LP.RequestStreamAroundAsync) == "function" then
@@ -913,7 +771,7 @@ end
 
 -- Context-Aware Global Watchdog: tidak pernah salah respawn saat sedang melawan mob/boss atau menunggu boss spawn!
 function Core.CheckGlobalUnstuck(root)
-    if not root then return false end
+    if not root or State.IsEvading then return false end
     local now = os.clock()
     local curPos = root.Position
 
@@ -930,8 +788,8 @@ function Core.CheckGlobalUnstuck(root)
         return false
     end
 
-    -- Jika sedang bertarung aktif dan memberikan damage dalam 5 detik terakhir -> BUKAN stuck!
-    if State.CurrentMob and State.CurrentMob.Parent and (now - State.TargetTrack.lastDamageAt) < 5.0 then
+    -- Hanya hitung sebagai progres valid jika BENAR-BENAR mengurangi HP mob dalam 6 detik terakhir!
+    if State.CurrentMob and State.CurrentMob.Parent and (now - State.TargetTrack.lastRealDamageAt) < 6.0 then
         State.LastProgressAt = now
         State.UnstuckLiftCount = 0
         return false
@@ -958,33 +816,47 @@ function Core.CheckGlobalUnstuck(root)
     return false
 end
 
--- Auto-Evade Low-HP: jika HP <= 25%, naik aman +85 studs sampai pulih >= 65% (maks 10 detik) agar tidak mati terus-terusan
+-- Auto-Evade Low-HP: naik aman (dengan batas ketinggian agar tidak terus naik ke langit), hentikan serangan saat heal!
 function Core.EvadeIfLowHP(hum, root)
     if not hum or not root or hum.MaxHealth <= 0 then return false end
-    if (hum.Health / hum.MaxHealth) > Config.LowHpEvadeRatio then return false end
-
-    Core.ClearCombatLock()
-    Core.CancelMove()
-    local safePos = root.Position + Vector3.new(0, 85, 0)
-    local safeCF = Core.SafeUprightCF(safePos)
-    UI.SetStatus("Low HP! Evading to heal...")
-
-    Core.EnableStabilizer(root, true)
-    local okTw, tw = pcall(function()
-        return TweenService:Create(root, TweenInfo.new(0.32, Enum.EasingStyle.Linear), { CFrame = safeCF })
-    end)
-    if okTw and tw then
-        State.ActiveTween = tw
-        tw:Play()
-        local tEnd = os.clock() + 0.34
-        while State.Alive and State.Running and os.clock() < tEnd do
-            RunService.Heartbeat:Wait()
-        end
-        pcall(function() tw:Cancel() end)
-        if State.ActiveTween == tw then State.ActiveTween = nil end
+    if (hum.Health / hum.MaxHealth) > Config.LowHpEvadeRatio then
+        State.EvadeBaseY = nil
+        return false
     end
 
-    local healDeadline = os.clock() + 10.0
+    State.IsEvading = true
+    State.CurrentMob = nil
+    Core.ClearCombatLock()
+    Core.CancelMove()
+
+    local curPos = root.Position
+    if not State.EvadeBaseY or math.abs(curPos.Y - State.EvadeBaseY) > 160 then
+        State.EvadeBaseY = curPos.Y
+    end
+    local targetY = math.min(curPos.Y + 85, State.EvadeBaseY + 95)
+    local safeCF = Core.SafeUprightCF(Vector3.new(curPos.X, targetY, curPos.Z))
+    UI.SetStatus("Low HP! Evading to heal...")
+
+    if targetY > curPos.Y + 8 then
+        State.MoveActive = true
+        Core.EnableStabilizer(root, true)
+        local okTw, tw = pcall(function()
+            return TweenService:Create(root, TweenInfo.new(0.32, Enum.EasingStyle.Linear), { CFrame = safeCF })
+        end)
+        if okTw and tw then
+            State.ActiveTween = tw
+            tw:Play()
+            local tEnd = os.clock() + 0.34
+            while State.Alive and State.Running and os.clock() < tEnd do
+                RunService.Heartbeat:Wait()
+            end
+            pcall(function() tw:Cancel() end)
+            if State.ActiveTween == tw then State.ActiveTween = nil end
+        end
+        State.MoveActive = false
+    end
+
+    local healDeadline = os.clock() + 12.0
     while State.Alive and State.Running and os.clock() < healDeadline do
         local _, curH, curR = Core.GetCharacter()
         if not curR or not curH or curH.Health <= 0 then break end
@@ -992,10 +864,117 @@ function Core.EvadeIfLowHP(hum, root)
         Core.MarkProgress(curR.Position)
         local ratio = curH.MaxHealth > 0 and (curH.Health / curH.MaxHealth) or 1
         UI.SetStatus(string.format("Healing HP: %d%%...", math.floor(ratio * 100)))
-        if ratio >= Config.LowHpRecoverRatio then break end
+        if ratio >= Config.LowHpRecoverRatio then
+            State.EvadeBaseY = nil
+            break
+        end
         task.wait(0.25)
     end
+    State.IsEvading = false
     return true
+end
+
+-- Helper tunggal untuk 1 segmen tween (anti-rubberband, sadar GameplayPaused & cancelCheck)
+function Core.TweenLeg(curRoot, destPos, speed, arriveRadius, cancelCheck, statusLabel, finalPos)
+    if not curRoot or not curRoot.Parent then return "ABORT" end
+    local dist0 = (curRoot.Position - destPos).Magnitude
+    if dist0 <= arriveRadius then return "ARRIVED" end
+
+    Core.EnableStabilizer(curRoot, true)
+    local cleanDest = Core.SafeUprightCF(destPos)
+    local duration = math.max(0.06, dist0 / math.max(speed, 120))
+    local okTw, tween = pcall(function()
+        return TweenService:Create(curRoot, TweenInfo.new(duration, Enum.EasingStyle.Linear), { CFrame = cleanDest })
+    end)
+    if not okTw or not tween then return "ABORT" end
+
+    State.ActiveTween = tween
+    local finished = false
+    local doneConn = tween.Completed:Connect(function() finished = true end)
+    tween:Play()
+
+    local minDistSeen = dist0
+    local status = "DONE"
+    local stallCheckAt = os.clock()
+    local stallCheckDist = dist0
+    local deadline = os.clock() + duration + 3.0
+    local lastUiAt = 0
+
+    while State.Alive and State.Running and State.MoveActive and not finished do
+        local dt = RunService.Heartbeat:Wait()
+        local now = os.clock()
+
+        local isPaused = false
+        pcall(function() isPaused = LP.GameplayPaused end)
+        if isPaused then
+            local pad = math.clamp(dt or 0.05, 0.01, 0.5)
+            deadline = deadline + pad
+            stallCheckAt = stallCheckAt + pad
+            State.LastProgressAt = now
+        else
+            if now >= deadline then
+                status = "RUBBERBAND"
+                break
+            end
+
+            local _, _, rNow = Core.GetCharacter()
+            if not rNow or rNow ~= curRoot then
+                status = "ABORT"
+                break
+            end
+
+            if cancelCheck and cancelCheck() then
+                status = "CANCEL"
+                break
+            end
+
+            local dist = (rNow.Position - destPos).Magnitude
+            if dist <= arriveRadius then
+                status = "ARRIVED"
+                break
+            end
+
+            if dist < minDistSeen then
+                minDistSeen = dist
+            elseif (dist - minDistSeen) > 55 then
+                status = "RUBBERBAND"
+                break
+            end
+
+            if (now - stallCheckAt) >= 1.5 then
+                if (stallCheckDist - dist) < 16 and dist > 20 then
+                    status = "RUBBERBAND"
+                    break
+                end
+                Core.MarkProgress(rNow.Position)
+                stallCheckAt = now
+                stallCheckDist = dist
+            end
+
+            if statusLabel and (now - lastUiAt) >= 0.25 then
+                lastUiAt = now
+                local showDist = finalPos and (rNow.Position - finalPos).Magnitude or dist
+                UI.SetStatus(string.format("%s (%dm)", statusLabel, math.floor(showDist)))
+            end
+        end
+    end
+
+    if doneConn then doneConn:Disconnect() end
+    pcall(function() tween:Cancel() end)
+    if State.ActiveTween == tween then State.ActiveTween = nil end
+
+    if not State.Alive or not State.Running or not State.MoveActive then
+        return "ABORT"
+    end
+    if status == "DONE" then
+        local _, _, rEnd = Core.GetCharacter()
+        if not rEnd or rEnd ~= curRoot then return "ABORT" end
+        if (rEnd.Position - destPos).Magnitude > math.max(arriveRadius + 16, 24) then
+            return "RUBBERBAND"
+        end
+        return "ARRIVED"
+    end
+    return status
 end
 
 function Core.MoveTo(targetCF, cancelCheck, statusLabel, stopDist)
@@ -1015,18 +994,17 @@ function Core.MoveTo(targetCF, cancelCheck, statusLabel, stopDist)
         return true
     end
 
-    if startDist > 200 then
+    if startDist > 600 then
         Core.RequestStreamNear(targetPos)
     end
 
-    Core.ClearCombatLock()
+    Core.ClearCombatLock(true)
     Core.CancelMove()
     State.MoveActive = true
 
     local baseSpeed = math.clamp(State.DynamicSpeed or Config.TweenSpeed, 210, Config.TweenSpeed)
     local speed = (startDist <= 150) and math.min(380, baseSpeed + Config.ShortHopBoost) or baseSpeed
     local hadRubberband = false
-    local lastUiAt = 0
 
     for attempt = 1, 6 do
         local _, _, curRoot = Core.GetCharacter()
@@ -1035,33 +1013,8 @@ function Core.MoveTo(targetCF, cancelCheck, statusLabel, stopDist)
             return false
         end
 
-        -- Ocean-Safe Cruise: jika terbang jauh dekat permukaan laut, angkat dulu ke Y=65 agar tidak menyentuh air/pohon
         local p0 = curRoot.Position
-        local horiz = Vector3.new(targetPos.X - p0.X, 0, targetPos.Z - p0.Z).Magnitude
-        if attempt == 1 and horiz > 650 and p0.Y < 50 and p0.Y > -40 and targetPos.Y > -40 and targetPos.Y < 320 then
-            Core.EnableStabilizer(curRoot, true)
-            local liftCF = Core.SafeUprightCF(Vector3.new(p0.X, 65, p0.Z))
-            local okL, ltw = pcall(function()
-                return TweenService:Create(curRoot, TweenInfo.new(0.24, Enum.EasingStyle.Linear), { CFrame = liftCF })
-            end)
-            if okL and ltw then
-                State.ActiveTween = ltw
-                ltw:Play()
-                local tEnd = os.clock() + 0.26
-                while State.Alive and State.Running and State.MoveActive and os.clock() < tEnd do
-                    RunService.Heartbeat:Wait()
-                end
-                pcall(function() ltw:Cancel() end)
-                if State.ActiveTween == ltw then State.ActiveTween = nil end
-            end
-            if not State.Alive or not State.Running or not State.MoveActive then
-                State.MoveActive = false
-                return false
-            end
-        end
-
-        local dist0 = (curRoot.Position - targetPos).Magnitude
-        if dist0 <= arriveRadius then
+        if (p0 - targetPos).Magnitude <= arriveRadius then
             curRoot.CFrame = cleanCF
             Core.EnableStabilizer(curRoot, false)
             State.MoveActive = false
@@ -1069,114 +1022,51 @@ function Core.MoveTo(targetCF, cancelCheck, statusLabel, stopDist)
             return true
         end
 
-        Core.EnableStabilizer(curRoot, true)
-        local duration = math.max(0.06, dist0 / math.max(speed, 120))
-        local okTw, tween = pcall(function()
-            return TweenService:Create(curRoot, TweenInfo.new(duration, Enum.EasingStyle.Linear), { CFrame = cleanCF })
-        end)
-        if not okTw or not tween then
+        -- True 2-Leg Obstacle-Clearance Cruise:
+        -- Untuk perjalanan outdoor jauh (> 750 studs, misal Factory Staff Sea 2 / Galley Captain / Horned Warrior / Hydra)
+        -- atau setelah rubberband: naik dulu ke cruiseY -> terbang horizontal di atas tembok/gedung -> turun mulus!
+        local horiz = Vector3.new(targetPos.X - p0.X, 0, targetPos.Z - p0.Z).Magnitude
+        local inIndoor = (State.CurrentSea == 2 and p0.Z > 20000) or (State.CurrentSea == 3 and p0.Y < -500)
+        local legRes = "ARRIVED"
+
+        if (not inIndoor) and p0.Y > -40 and targetPos.Y > -40 and targetPos.Y < 1400 and (horiz > 750 or (attempt > 1 and horiz > 180)) then
+            local cruiseY = math.max(p0.Y + 40, targetPos.Y + 45, 130)
+            cruiseY = math.min(cruiseY, math.max(p0.Y, targetPos.Y) + 120)
+
+            -- Leg 1: Angkat vertikal ke ketinggian aman
+            if p0.Y < cruiseY - 12 then
+                legRes = Core.TweenLeg(curRoot, Vector3.new(p0.X, cruiseY, p0.Z), math.max(speed, 260), 8, cancelCheck, statusLabel, targetPos)
+            end
+            -- Leg 2: Terbang horizontal bersih di atas rintangan ke koordinat XZ tujuan
+            if legRes == "ARRIVED" then
+                legRes = Core.TweenLeg(curRoot, Vector3.new(targetPos.X, cruiseY, targetPos.Z), speed, 14, cancelCheck, statusLabel, targetPos)
+            end
+        end
+
+        -- Leg 3 (atau penerbangan langsung jarak pendek): turun / menuju titik akhir targetPos
+        if legRes == "ARRIVED" then
+            legRes = Core.TweenLeg(curRoot, targetPos, speed, arriveRadius, cancelCheck, statusLabel, targetPos)
+        end
+
+        if legRes == "ARRIVED" then
+            break
+        elseif legRes == "CANCEL" or legRes == "ABORT" then
             State.MoveActive = false
+            if legRes == "CANCEL" and State.Alive and State.Running then
+                local _, _, rCan = Core.GetCharacter()
+                if rCan then Core.EnableStabilizer(rCan, false) end
+            end
             return false
         end
 
-        State.ActiveTween = tween
-        local finished = false
-        local doneConn = tween.Completed:Connect(function() finished = true end)
-        tween:Play()
-
-        local minDistSeen = dist0
-        local rubberbanded = false
-        local stallCheckAt = os.clock()
-        local stallCheckDist = dist0
-        local deadline = os.clock() + duration + 3.0
-
-        while State.Alive and State.Running and State.MoveActive and not finished do
-            local dt = RunService.Heartbeat:Wait()
-            local now = os.clock()
-
-            -- Hormati GameplayPaused saat StreamingEnabled memuat pulau baru di mobile agar tween tidak timeout!
-            local isPaused = false
-            pcall(function() isPaused = LP.GameplayPaused end)
-            if isPaused then
-                local pad = math.clamp(dt or 0.05, 0.01, 0.5)
-                deadline = deadline + pad
-                stallCheckAt = stallCheckAt + pad
-                State.LastProgressAt = now
-            else
-                if now >= deadline then break end
-
-                local _, _, rNow = Core.GetCharacter()
-                if not rNow or rNow ~= curRoot then
-                    if doneConn then doneConn:Disconnect() end
-                    pcall(function() tween:Cancel() end)
-                    State.ActiveTween = nil
-                    State.MoveActive = false
-                    return false
-                end
-
-                if cancelCheck and cancelCheck() then
-                    if doneConn then doneConn:Disconnect() end
-                    pcall(function() tween:Cancel() end)
-                    State.ActiveTween = nil
-                    State.MoveActive = false
-                    return false
-                end
-
-                local dist = (rNow.Position - targetPos).Magnitude
-                if dist <= arriveRadius then
-                    finished = true
-                    break
-                end
-
-                if dist < minDistSeen then
-                    minDistSeen = dist
-                elseif (dist - minDistSeen) > 45 then
-                    rubberbanded = true
-                    break
-                end
-
-                if (now - stallCheckAt) >= 1.5 then
-                    if (stallCheckDist - dist) < 16 and dist > 20 then
-                        rubberbanded = true
-                        break
-                    end
-                    Core.MarkProgress(rNow.Position)
-                    stallCheckAt = now
-                    stallCheckDist = dist
-                end
-
-                if statusLabel and (now - lastUiAt) >= 0.25 then
-                    lastUiAt = now
-                    UI.SetStatus(string.format("%s (%dm)", statusLabel, math.floor(dist)))
-                end
-            end
-        end
-
-        if doneConn then doneConn:Disconnect() end
-        pcall(function() tween:Cancel() end)
-        if State.ActiveTween == tween then State.ActiveTween = nil end
-
-        if not rubberbanded then break end
-
+        -- Rubberband / tersangkut -> turunkan speed sedikit, angkat aman (lebih rendah di indoor agar tidak tembus atap!)
         hadRubberband = true
-        speed = math.max(205, speed - 35)
+        speed = math.max(210, speed - 30)
         State.DynamicSpeed = math.min(State.DynamicSpeed, speed)
         local _, _, rRec = Core.GetCharacter()
         if rRec and State.Alive and State.Running and State.MoveActive then
-            local upCF = Core.SafeUprightCF(rRec.Position + Vector3.new(0, 35, 0))
-            local okU, utw = pcall(function()
-                return TweenService:Create(rRec, TweenInfo.new(0.22, Enum.EasingStyle.Linear), { CFrame = upCF })
-            end)
-            if okU and utw then
-                State.ActiveTween = utw
-                utw:Play()
-                local tEnd = os.clock() + 0.24
-                while State.Alive and State.Running and State.MoveActive and os.clock() < tEnd do
-                    RunService.Heartbeat:Wait()
-                end
-                pcall(function() utw:Cancel() end)
-                if State.ActiveTween == utw then State.ActiveTween = nil end
-            end
+            local liftDelta = inIndoor and 10 or 38
+            Core.TweenLeg(rRec, rRec.Position + Vector3.new(0, liftDelta, 0), 260, 8, cancelCheck, nil, nil)
         end
         task.wait(0.06)
     end
@@ -1187,7 +1077,7 @@ function Core.MoveTo(targetCF, cancelCheck, statusLabel, stopDist)
         Core.EnableStabilizer(endRoot, false)
         if (endRoot.Position - targetPos).Magnitude <= math.max(arriveRadius + 8, 16) then
             if not hadRubberband and startDist > 150 then
-                State.DynamicSpeed = math.min(Config.TweenSpeed, (State.DynamicSpeed or Config.TweenSpeed) + 15)
+                State.DynamicSpeed = math.min(Config.TweenSpeed, (State.DynamicSpeed or Config.TweenSpeed) + 20)
             end
             Core.MarkProgress(endRoot.Position)
             return true
@@ -1230,10 +1120,10 @@ local SeaDB = {
     [2] = {
         {700, 724, "Raider", "Area1Quest", 1, CFrame.new(-427, 73, 1835), CFrame.new(-737, 39, 2392), nil, nil, 8, "Area 1 Quest Giver"},
         {725, 774, "Mercenary", "Area1Quest", 2, CFrame.new(-427, 73, 1835), CFrame.new(-973, 73, 1419), nil, nil, 8, "Area 1 Quest Giver"},
-        {775, 799, "Swan Pirate", "Area2Quest", 1, CFrame.new(635, 73, 919), CFrame.new(970, 121, 1217), nil, nil, 8, "Area 2 Quest Giver"},
-        {800, 874, "Factory Staff", "Area2Quest", 2, CFrame.new(635, 73, 919), CFrame.new(295, 73, -55), nil, nil, 8, "Area 2 Quest Giver"},
-        {875, 899, "Marine Lieutenant", "MarineQuest3", 1, CFrame.new(-2440, 72, -3216), CFrame.new(-2806, 73, -3038), nil, nil, 8, "Marine Quest Giver"},
-        {900, 949, "Marine Captain", "MarineQuest3", 2, CFrame.new(-2440, 72, -3216), CFrame.new(-1869, 73, -3320), nil, nil, 9, "Marine Quest Giver"},
+        {775, 799, "Swan Pirate", "Area2Quest", 1, CFrame.new(632.7, 73.1, 918.7), CFrame.new(970, 121, 1217), nil, nil, 8, "Area 2 Quest Giver"},
+        {800, 874, "Factory Staff", "Area2Quest", 2, CFrame.new(632.7, 73.1, 918.7), CFrame.new(295, 75, -55), nil, nil, 8, "Area 2 Quest Giver"},
+        {875, 899, "Marine Lieutenant", "MarineQuest3", 1, CFrame.new(-2440.8, 73.0, -3216.1), CFrame.new(-2806, 73, -3038), nil, nil, 8, "Marine"},
+        {900, 949, "Marine Captain", "MarineQuest3", 2, CFrame.new(-2440.8, 73.0, -3216.1), CFrame.new(-1869, 73, -3320), nil, nil, 9, "Marine"},
         {950, 974, "Zombie", "ZombieQuest", 1, CFrame.new(-5497, 48, -795), CFrame.new(-5634, 126, -697), nil, nil, 8, "Graveyard Quest Giver"},
         {975, 999, "Vampire", "ZombieQuest", 2, CFrame.new(-5497, 48, -795), CFrame.new(-6027, 50, -1130), nil, nil, 8, "Graveyard Quest Giver"},
         {1000, 1049, "Snow Trooper", "SnowMountainQuest", 1, CFrame.new(607, 401, -5371), CFrame.new(523, 440, -5484), nil, nil, 8, "Snow Quest Giver"},
@@ -1278,10 +1168,10 @@ local SeaDB = {
         {2225, 2249, "Cake Guard", "CakeQuest1", 2, CFrame.new(-2022, 38, -12028), CFrame.new(-1418, 36, -12255), nil, nil, 8, "Cake Quest Giver 1"},
         {2250, 2274, "Baking Staff", "CakeQuest2", 1, CFrame.new(-1928, 38, -12842), CFrame.new(-1980, 36, -12983), nil, nil, 8, "Cake Quest Giver 2"},
         {2275, 2299, "Head Baker", "CakeQuest2", 2, CFrame.new(-1928, 38, -12842), CFrame.new(-2251, 52, -13033), nil, nil, 8, "Cake Quest Giver 2"},
-        {2300, 2324, "Cocoa Warrior", "ChocQuest1", 1, CFrame.new(233, 25, -12201), CFrame.new(167, 26, -12238), nil, nil, 8, "Chocolate Quest Giver 1"},
-        {2325, 2349, "Chocolate Bar Battler", "ChocQuest1", 2, CFrame.new(233, 25, -12201), CFrame.new(701, 25, -12708), nil, nil, 8, "Chocolate Quest Giver 1"},
-        {2350, 2374, "Sweet Thief", "ChocQuest2", 1, CFrame.new(150, 25, -12775), CFrame.new(-140, 25, -12652), nil, nil, 8, "Chocolate Quest Giver 2"},
-        {2375, 2399, "Candy Rebel", "ChocQuest2", 2, CFrame.new(150, 25, -12775), CFrame.new(47, 25, -13029), nil, nil, 8, "Chocolate Quest Giver 2"},
+        {2300, 2324, "Cocoa Warrior", "ChocQuest1", 1, CFrame.new(233.23, 29.88, -12201.23), CFrame.new(167, 30, -12238), nil, nil, 8, "Chocolate Quest Giver 1"},
+        {2325, 2349, "Chocolate Bar Battler", "ChocQuest1", 2, CFrame.new(233.23, 29.88, -12201.23), CFrame.new(647, 42, -12401), nil, nil, 8, "Chocolate Quest Giver 1"},
+        {2350, 2374, "Sweet Thief", "ChocQuest2", 1, CFrame.new(150.6, 30.6, -12774.5), CFrame.new(-140, 30, -12652), nil, nil, 8, "Chocolate Quest Giver 2"},
+        {2375, 2399, "Candy Rebel", "ChocQuest2", 2, CFrame.new(150.6, 30.6, -12774.5), CFrame.new(47, 30, -13029), nil, nil, 8, "Chocolate Quest Giver 2"},
         {2400, 2424, "Candy Pirate", "CandyQuest1", 1, CFrame.new(-1151, 16, -14445), CFrame.new(-1437, 17, -14385), nil, nil, 8, "Candy Cane Quest Giver"},
         {2425, 2449, "Snow Demon", "CandyQuest1", 2, CFrame.new(-1151, 16, -14445), CFrame.new(-916, 17, -14638), nil, nil, 8, "Candy Cane Quest Giver"},
         {2450, 2474, "Isle Outlaw", "TikiQuest1", 1, CFrame.new(-16548, 56, -173), CFrame.new(-16479, 226, -300), nil, nil, 8, "Tiki Quest Giver 1"},
@@ -1336,21 +1226,19 @@ function Core.GetNPCPosition(npc)
     return (hrp and hrp:IsA("BasePart")) and hrp.Position or nil
 end
 
+-- Live-First 3-Tier NPC Resolver: selalu utamakan workspace.NPCs di atas RS.NPCs;
+-- pisahkan pencocokan nama vs fallback generik "quest" (radius ketat <= 120 studs agar tidak salah NPC!)
 function Core.ResolveQuestNPCCF(stage)
     local refPos = stage[6].Position
     local npcName = stage[11]
     local targetLow = npcName and string.lower(npcName) or nil
 
-    local containers = {}
-    local wsNPCs = workspace:FindFirstChild("NPCs")
-    if wsNPCs then table.insert(containers, wsNPCs) end
-    local rsNPCs = RS:FindFirstChild("NPCs")
-    if rsNPCs then table.insert(containers, rsNPCs) end
+    local function SearchContainer(container)
+        if not container then return nil end
+        local bestExactPos, bestExactDist = nil, math.huge
+        local bestNamePos, bestNameDist = nil, math.huge
+        local bestQuestPos, bestQuestDist = nil, math.huge
 
-    local bestExactPos, bestExactDist = nil, math.huge
-    local bestFuzzyPos, bestFuzzyDist = nil, math.huge
-
-    for _, container in ipairs(containers) do
         for _, npc in ipairs(container:GetChildren()) do
             local pos = Core.GetNPCPosition(npc)
             if pos then
@@ -1363,19 +1251,27 @@ function Core.ResolveQuestNPCCF(stage)
                             bestExactDist = dist
                             bestExactPos = pos
                         end
-                    elseif targetLow and (string.find(nLow, targetLow, 1, true) or string.find(nLow, "quest", 1, true)) then
-                        if dist <= 320 and dist < bestFuzzyDist then
-                            bestFuzzyDist = dist
-                            bestFuzzyPos = pos
+                    elseif targetLow and (string.find(nLow, targetLow, 1, true) or (#nLow >= 5 and string.find(targetLow, nLow, 1, true))) then
+                        if dist <= 320 and dist < bestNameDist then
+                            bestNameDist = dist
+                            bestNamePos = pos
+                        end
+                    elseif dist <= 120 and string.find(nLow, "quest", 1, true) then
+                        if dist < bestQuestDist then
+                            bestQuestDist = dist
+                            bestQuestPos = pos
                         end
                     end
                 end
             end
         end
+        return bestExactPos or bestNamePos or bestQuestPos
     end
 
-    if bestExactPos then return Core.SafeUprightCF(bestExactPos), true end
-    if bestFuzzyPos then return Core.SafeUprightCF(bestFuzzyPos), true end
+    local livePos = SearchContainer(workspace:FindFirstChild("NPCs"))
+    if livePos then return Core.SafeUprightCF(livePos), true end
+    local rsPos = SearchContainer(RS:FindFirstChild("NPCs"))
+    if rsPos then return Core.SafeUprightCF(rsPos), true end
     return Core.SafeUprightCF(refPos), false
 end
 
@@ -1428,7 +1324,7 @@ function Core.RedeemAllCodes()
 end
 
 function Core.ProcessAutoStats()
-    if not State.CommF or Config.AutoStatsMode == "OFF" then return end
+    if not State.CommF or Config.AutoStatsMode == "OFF" or State.StatPending then return end
     if os.clock() < State.NextStatAt then return end
     State.NextStatAt = os.clock() + Config.StatInterval
 
@@ -1451,22 +1347,41 @@ function Core.ProcessAutoStats()
     local dLvObj = dStat and dStat:FindFirstChild("Level")
     local dLv = dLvObj and dLvObj.Value or 0
 
-    local targetStat = primaryName
+    local pRem = math.max(0, Config.MaxStatLevel - pLv)
+    local dRem = math.max(0, Config.MaxStatLevel - dLv)
+    if pRem == 0 and dRem == 0 then return end
+
+    local addPrimary, addDef = 0, 0
     if isBalanced then
-        -- Jaga rasio sehat 2:1 (Senjata : Defense) agar HP tidak mentok 100 di Sea 1/2/3
-        if dLv < Config.MaxStatLevel and (pLv >= Config.MaxStatLevel or (dLv * 2) < pLv) then
-            targetStat = "Defense"
+        -- Bagi poin secara proporsional tepat ke rasio 2:1 (Senjata : Defense) walau ada ratusan poin menumpuk!
+        local desiredDef = math.floor((pLv + dLv + pts) / 3)
+        addDef = math.clamp(desiredDef - dLv, 0, math.min(pts, dRem))
+        addPrimary = math.min(pts - addDef, pRem)
+        local leftover = pts - addPrimary - addDef
+        if leftover > 0 then
+            if dRem - addDef > 0 then
+                local extraD = math.min(leftover, dRem - addDef)
+                addDef = addDef + extraD
+                leftover = leftover - extraD
+            end
+            if leftover > 0 and pRem - addPrimary > 0 then
+                addPrimary = addPrimary + math.min(leftover, pRem - addPrimary)
+            end
         end
-    elseif pLv >= Config.MaxStatLevel then
-        if dLv < Config.MaxStatLevel then
-            targetStat = "Defense"
-        else
-            return
-        end
+    else
+        addPrimary = math.min(pts, pRem)
+        addDef = math.min(pts - addPrimary, dRem)
     end
 
+    if addPrimary <= 0 and addDef <= 0 then return end
+
+    State.StatPending = true
     task.spawn(function()
-        pcall(function() State.CommF:InvokeServer("AddPoint", targetStat, pts) end)
+        pcall(function()
+            if addPrimary > 0 then State.CommF:InvokeServer("AddPoint", primaryName, addPrimary) end
+            if addDef > 0 then State.CommF:InvokeServer("AddPoint", "Defense", addDef) end
+        end)
+        State.StatPending = false
     end)
 end
 
@@ -1481,18 +1396,31 @@ end
 
 function Core.NameMatches(instanceName, mobName, allowPluralSpawn)
     if not instanceName or not mobName then return false end
+    local cacheKey = instanceName .. "|" .. mobName .. (allowPluralSpawn and "|1" or "|0")
+    local cached = State.NameMatchCache[cacheKey]
+    if cached ~= nil then return cached end
+
     local instLow = Core.NormalizeMobText(instanceName)
     local mobLow = Core.NormalizeMobText(mobName)
-    if instLow == mobLow then return true end
-    local len = #mobLow
-    if string.sub(instLow, 1, len) ~= mobLow then return false end
-    local rest = string.sub(instLow, len + 1)
-    if string.sub(rest, 1, 2) == " [" or string.sub(rest, 1, 1) == "[" then return true end
-    if string.match(rest, "^%s*%d+$") then return true end
-    if allowPluralSpawn and (rest == "s" or string.match(rest, "^s%s*%d+$") or string.sub(rest, 1, 3) == "s [") then
-        return true
+    local matched = false
+    if instLow == mobLow then
+        matched = true
+    else
+        local len = #mobLow
+        if string.sub(instLow, 1, len) == mobLow then
+            local rest = string.sub(instLow, len + 1)
+            if string.sub(rest, 1, 2) == " [" or string.sub(rest, 1, 1) == "[" then
+                matched = true
+            elseif string.match(rest, "^%s*%d+$") then
+                matched = true
+            elseif allowPluralSpawn and (rest == "s" or string.match(rest, "^s%s*%d+$") or string.sub(rest, 1, 3) == "s [") then
+                matched = true
+            end
+        end
     end
-    return false
+
+    State.NameMatchCache[cacheKey] = matched
+    return matched
 end
 
 function Core.PruneMobWatchTables()
@@ -1558,9 +1486,32 @@ function Core.ResetTargetTrack(mob, hp)
     State.TargetTrack.lastHp = hp or 0
     State.TargetTrack.lastDamageAt = os.clock()
     State.TargetTrack.resyncTried = false
-    if State.NetHitConfirmed then
+    if not Config.FastAttack then
+        State.DirectM1Mode = (mob ~= nil)
+    elseif State.NetHitConfirmed then
         State.DirectM1Mode = false
     end
+end
+
+-- Satu sumber kebenaran untuk posisi tempur (Hover maupun Back-Facing DirectM1) agar CombatLock & MoveTo 100% sinkron!
+function Core.ComputeCombatTargetCF(mobRoot, anchorPos, hoverY, directM1)
+    local extraY = (mobRoot and mobRoot.Parent) and math.max(0, (mobRoot.Size.Y - 2) * 0.5) or 0
+    if directM1 then
+        -- Posisikan di BELAKANG punggung mob (menghindari sebagian besar serangan frontal NPC) sambil menghadap mob!
+        local backDir = Vector3.new(0, 0, 1)
+        if mobRoot and mobRoot.Parent then
+            local lv = mobRoot.CFrame.LookVector
+            local flat = Vector3.new(lv.X, 0, lv.Z)
+            if flat.Magnitude > 0.05 then
+                backDir = -flat.Unit
+            end
+        end
+        local lockPos = anchorPos + (backDir * 4.5) + Vector3.new(0, 2.5 + (extraY * 0.5), 0)
+        local targetCF = CFrame.lookAt(lockPos, Vector3.new(anchorPos.X, anchorPos.Y + 1.5, anchorPos.Z))
+        return lockPos, targetCF
+    end
+    local lockPos = Vector3.new(anchorPos.X, anchorPos.Y + hoverY + extraY, anchorPos.Z)
+    return lockPos, Core.SafeUprightCF(lockPos)
 end
 
 -- Turbo Cluster Targeting: pilih gerombolan mob terpadat terdekat agar BringMob langsung menumpuk 4-6 mob sekaligus!
@@ -1579,10 +1530,6 @@ function Core.FindNearestMob(mobName, root)
             if mobHum and mobRoot and mobHum.Health > 0 then
                 local pos = mobRoot.Position
                 local dist = (rootPos - pos).Magnitude
-                -- Jika ada mob persis di tumpukan bawah avatar (<= 28 studs), langsung sikat tanpa pindah!
-                if dist <= 28 then
-                    return mob
-                end
                 table.insert(aliveList, {
                     mob = mob,
                     pos = pos,
@@ -1635,8 +1582,9 @@ function Core.FindNearestMob(mobName, root)
                 end
             end
         end
-        -- Skor lebih kecil = lebih diprioritaskan: setiap ekstra mob dalam radius BringMob memberi bonus 75 studs
-        local score = a.dist - (neighbors * 75) - (a.owned and 60 or 0)
+        -- Skor lebih kecil = lebih diprioritaskan: tumpukan tepat di bawah avatar (<= 28 studs) + owned + cluster terpadat
+        local pileBonus = (a.dist <= 28) and 260 or 0
+        local score = a.dist - pileBonus - (neighbors * 75) - (a.owned and 80 or 0)
         if score < bestScore then
             bestScore = score
             bestMob = a.mob
@@ -1680,8 +1628,9 @@ function Core.BringNearbyMobs(mobName, targetPos)
             local mobHum = mob:FindFirstChildOfClass("Humanoid")
             local mobRoot = mob:FindFirstChild("HumanoidRootPart")
             if mobHum and mobRoot and mobHum.Health > 0 then
-                local dist = (mobRoot.Position - targetPos).Magnitude
-                if dist <= Config.BringMobRadius then
+                local mobPos = mobRoot.Position
+                local dist = (mobPos - targetPos).Magnitude
+                if dist <= Config.BringMobRadius and math.abs(mobPos.Y - targetPos.Y) <= Config.BringMobMaxDY then
                     if Core.IsNetworkOwnerSafe(mobRoot) then
                         pcall(function()
                             if dist > 1.4 then mobRoot.CFrame = anchorCF end
@@ -1712,26 +1661,41 @@ function Core.GetSpawnNodes(stage)
     local origin = workspace:FindFirstChild("_WorldOrigin")
     local spawns = origin and origin:FindFirstChild("EnemySpawns")
 
+    local liveRaw = {}
     if spawns then
         for _, sp in ipairs(spawns:GetChildren()) do
             if Core.NameMatches(sp.Name, stage[3], true) then
                 local part = sp:IsA("BasePart") and sp or sp:FindFirstChildWhichIsA("BasePart", true)
                 if part and math.abs(part.Position.Y - refPos.Y) <= 1200 then
                     liveFound = liveFound + 1
-                    table.insert(nodes, Core.SafeUprightCF(part.Position + Vector3.new(0, Config.HoverHeight + 5, 0)))
+                    table.insert(liveRaw, {
+                        cf = Core.SafeUprightCF(part.Position + Vector3.new(0, Config.HoverHeight + 5, 0)),
+                        dist = (part.Position - refPos).Magnitude,
+                    })
                 end
             end
         end
     end
 
-    table.insert(nodes, Core.SafeUprightCF(refPos + Vector3.new(0, Config.HoverHeight + 5, 0)))
-    if liveFound == 0 then
+    if liveFound > 0 then
+        table.sort(liveRaw, function(a, b) return a.dist < b.dist end)
+        for _, entry in ipairs(liveRaw) do
+            table.insert(nodes, entry.cf)
+        end
+        table.insert(nodes, Core.SafeUprightCF(refPos + Vector3.new(0, Config.HoverHeight + 5, 0)))
+    else
+        table.insert(nodes, Core.SafeUprightCF(refPos + Vector3.new(0, Config.HoverHeight + 5, 0)))
         Core.RequestStreamNear(refPos)
+        -- Fallback khusus Factory Staff (Lv 800-874) yang tersebar di dua sisi jalan depan Factory
+        if State.CurrentSea == 2 and stage[3] == "Factory Staff" then
+            table.insert(nodes, Core.SafeUprightCF(Vector3.new(495, 75 + Config.HoverHeight + 5, -340)))
+            table.insert(nodes, Core.SafeUprightCF(Vector3.new(115, 75 + Config.HoverHeight + 5, -135)))
+        end
         for _, off in ipairs({
-            Vector3.new(55, Config.HoverHeight + 6, 0),
-            Vector3.new(-55, Config.HoverHeight + 6, 0),
-            Vector3.new(0, Config.HoverHeight + 6, 55),
-            Vector3.new(0, Config.HoverHeight + 6, -55),
+            Vector3.new(65, Config.HoverHeight + 6, 0),
+            Vector3.new(-65, Config.HoverHeight + 6, 0),
+            Vector3.new(0, Config.HoverHeight + 6, 65),
+            Vector3.new(0, Config.HoverHeight + 6, -65),
         }) do
             table.insert(nodes, Core.SafeUprightCF(refPos + off))
         end
@@ -1770,23 +1734,50 @@ function Core.HasQuestFrameText(qFrame)
     return false
 end
 
+function Core.HasStandardQuestUI()
+    local pg = LP:FindFirstChild("PlayerGui")
+    local mainGui = pg and pg:FindFirstChild("Main")
+    return mainGui ~= nil and mainGui:FindFirstChild("Quest") ~= nil
+end
+
 function Core.FindActiveQuestFrame()
     local playerGui = LP:FindFirstChild("PlayerGui")
     if not playerGui then return nil end
 
+    -- Jalur utama O(1): di Blox Fruits, UI Quest selalu ada di PlayerGui.Main.Quest.
+    -- JANGAN lakukan recursive scan ke seluruh ScreenGui lain 50x/detik saat Main.Quest hanya sedang Visible = false!
     local mainGui = playerGui:FindFirstChild("Main")
-    if mainGui and mainGui:IsA("ScreenGui") and mainGui.Enabled then
+    if mainGui and mainGui:IsA("ScreenGui") then
         local mainQ = mainGui:FindFirstChild("Quest")
-        if mainQ and mainQ:IsA("GuiObject") and Core.IsGuiHierarchyVisible(mainQ) and Core.HasQuestFrameText(mainQ) then
-            return mainQ
+        if mainQ and mainQ:IsA("GuiObject") then
+            if mainGui.Enabled and Core.IsGuiHierarchyVisible(mainQ) and Core.HasQuestFrameText(mainQ) then
+                return mainQ
+            end
+            return nil
         end
     end
+
+    -- Fallback hanya jika struktur Main.Quest berubah/tidak ada (dibatasi maksimal 1x per 1.5 detik + cache!)
+    local cached = State.CachedAltQuestFrame
+    if cached and cached.Parent then
+        if Core.IsGuiHierarchyVisible(cached) and Core.HasQuestFrameText(cached) then
+            return cached
+        end
+        return nil
+    end
+
+    local now = os.clock()
+    if now < State.NextFallbackQuestScanAt then return nil end
+    State.NextFallbackQuestScanAt = now + 1.5
 
     for _, child in ipairs(playerGui:GetChildren()) do
         if child:IsA("ScreenGui") and child.Name ~= "TineHub_AutoFarm" and child.Name ~= "Main" and child.Enabled then
             local q = child:FindFirstChild("Quest") or child:FindFirstChild("Quest", true)
-            if q and q:IsA("GuiObject") and Core.IsGuiHierarchyVisible(q) and Core.HasQuestFrameText(q) then
-                return q
+            if q and q:IsA("GuiObject") then
+                State.CachedAltQuestFrame = q
+                if Core.IsGuiHierarchyVisible(q) and Core.HasQuestFrameText(q) then
+                    return q
+                end
             end
         end
     end
@@ -1805,29 +1796,37 @@ function Core.ReadQuestProgress(stage)
     local questTitle = container and container:FindFirstChild("QuestTitle")
     local titleLabel = questTitle and questTitle:FindFirstChild("Title")
 
-    if titleLabel and titleLabel:IsA("TextLabel") then
-        local txt = titleLabel.Text or ""
-        if txt ~= "" then table.insert(candidateTexts, txt) end
+    local function CleanGuiText(lbl)
+        local raw = ""
         pcall(function()
-            if titleLabel.ContentText and titleLabel.ContentText ~= "" and titleLabel.ContentText ~= txt then
-                table.insert(candidateTexts, titleLabel.ContentText)
-            end
+            if lbl.ContentText and lbl.ContentText ~= "" then raw = lbl.ContentText end
         end)
-        local c1, r1 = string.match(txt, "(%d+)%s*/%s*(%d+)")
-        if c1 and r1 and tonumber(r1) and tonumber(r1) > 0 then
-            return true, txt, tonumber(c1) or 0, tonumber(r1), true, true
+        if raw == "" then raw = lbl.Text or "" end
+        if string.find(raw, "<", 1, true) then
+            raw = string.gsub(raw, "<[^>]+>", "")
         end
-        if #candidateTexts >= 2 then
-            local c2, r2 = string.match(candidateTexts[2], "(%d+)%s*/%s*(%d+)")
-            if c2 and r2 and tonumber(r2) and tonumber(r2) > 0 then
-                return true, candidateTexts[2], tonumber(c2) or 0, tonumber(r2), true, true
+        return raw
+    end
+
+    if titleLabel and titleLabel:IsA("TextLabel") then
+        local cleanTxt = CleanGuiText(titleLabel)
+        if cleanTxt ~= "" then table.insert(candidateTexts, cleanTxt) end
+        local rawTxt = titleLabel.Text or ""
+        if rawTxt ~= "" then
+            rawTxt = string.gsub(rawTxt, "<[^>]+>", "")
+            if rawTxt ~= cleanTxt then table.insert(candidateTexts, rawTxt) end
+        end
+        for _, t in ipairs(candidateTexts) do
+            local c1, r1 = string.match(t, "(%d+)%s*/%s*(%d+)")
+            if c1 and r1 and tonumber(r1) and tonumber(r1) > 0 then
+                return true, t, tonumber(c1) or 0, tonumber(r1), true, true
             end
         end
     end
 
     for _, desc in ipairs(questFrame:GetDescendants()) do
         if desc:IsA("TextLabel") and desc.Visible then
-            local txt = desc.Text or ""
+            local txt = CleanGuiText(desc)
             local lower = string.lower(txt)
             if txt ~= ""
                 and not string.find(lower, "reward", 1, true)
@@ -1863,11 +1862,24 @@ function Core.ReadQuestProgress(stage)
     return true, table.concat(candidateTexts, " "), (cur or State.LocalKillCount), (req or defaultReq), (cur ~= nil), (req ~= nil)
 end
 
+function Core.ContainsMobPhrase(titleLow, phrase)
+    local s, e = string.find(titleLow, phrase, 1, true)
+    while s do
+        local beforeOk = (s == 1) or (string.match(string.sub(titleLow, s - 1, s - 1), "%a") == nil)
+        local afterCh = string.sub(titleLow, e + 1, e + 1)
+        local afterOk = (afterCh == "") or (string.match(afterCh, "%a") == nil)
+            or (afterCh == "s" and (string.sub(titleLow, e + 2, e + 2) == "" or string.match(string.sub(titleLow, e + 2, e + 2), "%a") == nil))
+        if beforeOk and afterOk then return true end
+        s, e = string.find(titleLow, phrase, s + 1, true)
+    end
+    return false
+end
+
 function Core.QuestTitleMatchesMob(questTitleText, mobName)
     if not questTitleText or questTitleText == "" or not mobName then return false end
     local titleLow = Core.NormalizeMobText(questTitleText)
     local mobLow = Core.NormalizeMobText(mobName)
-    if string.find(titleLow, mobLow, 1, true) then return true end
+    if Core.ContainsMobPhrase(titleLow, mobLow) then return true end
 
     local variants = {}
     if string.sub(mobLow, -3) == "man" then table.insert(variants, string.sub(mobLow, 1, -4) .. "men") end
@@ -1880,20 +1892,31 @@ function Core.QuestTitleMatchesMob(questTitleText, mobName)
     end
 
     for _, v in ipairs(variants) do
-        if string.find(titleLow, v, 1, true) then return true end
+        if Core.ContainsMobPhrase(titleLow, v) then return true end
     end
     return false
 end
 
+-- Longest-Match Cross-Sea Quest Detector:
+-- Memastikan "Dangerous Prisoner" TIDAK dikira "Prisoner", "Desert Bandit" TIDAK dikira "Bandit",
+-- dan quest sisa dari Sea sebelumnya otomatis terdeteksi & dibatalkan!
 function Core.IsDifferentSeaQuest(questTitleText, expectedMobName)
     if not questTitleText or questTitleText == "" or not expectedMobName then return false end
-    if Core.QuestTitleMatchesMob(questTitleText, expectedMobName) then return false end
-    local stages = SeaDB[State.CurrentSea]
-    if not stages then return false end
-    for _, st in ipairs(stages) do
-        if st[3] ~= expectedMobName and Core.QuestTitleMatchesMob(questTitleText, st[3]) then
-            return true
+
+    local bestMatchName = nil
+    local bestMatchLen = 0
+    for _, seaStages in pairs(SeaDB) do
+        for _, st in ipairs(seaStages) do
+            local mName = st[3]
+            if #mName > bestMatchLen and Core.QuestTitleMatchesMob(questTitleText, mName) then
+                bestMatchLen = #mName
+                bestMatchName = mName
+            end
         end
+    end
+
+    if bestMatchName then
+        return bestMatchName ~= expectedMobName
     end
     return false
 end
@@ -1916,7 +1939,10 @@ function Core.ResetQuestFSM()
     State.QuestCompletionStartedAt = 0
     State.LastMobSeenAt = os.clock()
     State.BusyKeyInteract = false
+    State.IsEvading = false
+    State.EvadeBaseY = nil
     State.DirectM1Mode = false
+    State.NameMatchCache = {}
     UI.SetProgressText("None (0/0)")
 end
 
@@ -1952,6 +1978,8 @@ function Core.StartBackgroundServices()
             Core.DisableStabilizer()
             State.CurrentMob = nil
             State.BusyKeyInteract = false
+            State.IsEvading = false
+            State.EvadeBaseY = nil
             State.DirectM1Mode = false
             Core.ResetTargetTrack(nil, 0)
             Core.BindCharacterPartsCache(newChar)
@@ -2023,10 +2051,7 @@ function Core.StartBackgroundServices()
             end
 
             local mobPos = mobRoot.Position
-            local extraY = math.max(0, (mobRoot.Size.Y - 2) * 0.5)
-
             -- Anti-Drift Anchor: hanya pakai BringAnchorPos jika mob benar-benar dekat anchor (<= 14 studs) & network-owned!
-            -- Jika mob belum network-owned atau berjalan menjauh, langsung ikuti mobPos agar avatar TIDAK pernah melayang di spot kosong!
             local anchorPos = mobPos
             if State.BringTargetName and not Core.IsMobNoBring(mob) then
                 if State.BringAnchorPos and Core.IsNetworkOwnerSafe(mobRoot) and (mobPos - State.BringAnchorPos).Magnitude <= 14 then
@@ -2037,16 +2062,7 @@ function Core.StartBackgroundServices()
                 end
             end
 
-            local lockPos
-            local targetCF
-            if State.DirectM1Mode then
-                -- Mode Kontak M1 Langsung: turun tepat di depan mob sambil menghadap mob agar pukulan M1 biasa 100% masuk hitbox!
-                lockPos = Vector3.new(anchorPos.X, anchorPos.Y + 2.0 + (extraY * 0.5), anchorPos.Z + 4.2)
-                targetCF = CFrame.lookAt(lockPos, Vector3.new(anchorPos.X, anchorPos.Y + 1.5, anchorPos.Z))
-            else
-                lockPos = Vector3.new(anchorPos.X, anchorPos.Y + State.CombatLockHover + extraY, anchorPos.Z)
-                targetCF = Core.SafeUprightCF(lockPos)
-            end
+            local lockPos, targetCF = Core.ComputeCombatTargetCF(mobRoot, anchorPos, State.CombatLockHover, State.DirectM1Mode)
 
             local dist = (root.Position - lockPos).Magnitude
             if dist > 52 then State.CombatLockMob = nil; return end
@@ -2077,7 +2093,11 @@ function Core.StartBackgroundServices()
 
     if not Conn.BringMob then
         Conn.BringMob = RunService.Heartbeat:Connect(function()
-            if not State.Running or not State.Alive or not Config.BringMob or State.MoveActive then return end
+            if not State.Running or not State.Alive or not Config.BringMob or State.MoveActive or State.IsEvading then return end
+            local now = os.clock()
+            if now < State.NextBringAt then return end
+            State.NextBringAt = now + Config.BringMobInterval
+
             if not State.BringAnchorPos or not State.BringTargetName then return end
             if not State.CombatLockMob and (not State.CurrentMob or not State.CurrentMob.Parent) then
                 State.BringAnchorPos = nil
@@ -2086,7 +2106,6 @@ function Core.StartBackgroundServices()
             local activeMob = (State.CurrentMob and State.CurrentMob.Parent) and State.CurrentMob or State.CombatLockMob
             local mh = activeMob and activeMob:FindFirstChildOfClass("Humanoid") or nil
             if not mh or mh.Health <= 0 then
-                -- Jangan hapus BringAnchorPos dulu jika masih ada mob hidup di tumpukan (CombatLock akan Instant Pile-Chain)
                 local _, _, r = Core.GetCharacter()
                 if not r or not Core.FindNextMobInPile(State.BringTargetName, r, 36) then
                     State.BringAnchorPos = nil
@@ -2100,6 +2119,10 @@ function Core.StartBackgroundServices()
     if not Conn.DeathMonitor then
         Conn.DeathMonitor = RunService.Heartbeat:Connect(function()
             if not State.Running or not State.Alive or State.QuestState ~= "FARMING" or not State.LockedStage then return end
+            local now = os.clock()
+            if now < State.NextDeathScanAt then return end
+            State.NextDeathScanAt = now + Config.DeathMonitorInterval
+
             local _, _, root = Core.GetCharacter()
             local enemies = workspace:FindFirstChild("Enemies")
             if not root or not enemies then return end
@@ -2337,12 +2360,13 @@ function Core.FireAttackOnce(char, root, weapon, forceFallback)
         return
     end
 
-    State.LastAttackAt = now
-
-    -- Jika selama >= 0.65 detik belum ada damage masuk, rotasi otomatis HitMode (1 <-> 2)
+    -- Jika selama >= 0.65 detik belum ada damage masuk, rotasi otomatis 3 HitMode (1 -> 2 -> 3)
     if forceFallback and (now - State.LastHitModeSwapAt) >= 0.65 then
         State.LastHitModeSwapAt = now
-        State.HitMode = (State.HitMode == 1) and 2 or 1
+        State.ConfirmedHitMode = nil
+        State.HitMode = (State.HitMode % 3) + 1
+    elseif State.ConfirmedHitMode then
+        State.HitMode = State.ConfirmedHitMode
     end
 
     local hitFired = false
@@ -2354,23 +2378,28 @@ function Core.FireAttackOnce(char, root, weapon, forceFallback)
             if #hits > 0 then
                 for _, entry in ipairs(hits) do State.EngagedMobs[entry[1]] = true end
                 local primaryPart = hits[1][2]
-                local others = {}
-                for i = 1, #hits do
-                    table.insert(others, hits[i])
-                end
+                local mode = State.HitMode
                 regAtk:FireServer(0)
-                if State.HitMode == 2 then
+                if mode == 1 then
+                    -- Mode 1 (Universal Single & AoE): kirim seluruh target (aman untuk 1 boss/mob maupun banyak mob)
+                    regHit:FireServer(primaryPart, hits)
+                elseif mode == 2 then
+                    -- Mode 2 (4-arg SessionID): kompatibel penuh dengan server Blox Fruits yang mewajibkan SessionID
                     local sid = Core.MakeAttackSessionId()
-                    regHit:FireServer(primaryPart, others, nil, sid)
+                    regHit:FireServer(primaryPart, hits, nil, sid)
                 else
-                    regHit:FireServer(primaryPart, others)
+                    -- Mode 3 (Split Extra): primaryPart terpisah dari others (untuk server anti-duplikasi)
+                    local extraTargets = {}
+                    for i = 2, #hits do table.insert(extraTargets, hits[i]) end
+                    regHit:FireServer(primaryPart, extraTargets)
                 end
                 hitFired = true
             end
         end)
     end
 
-    if Config.FastAttack then
+    -- Hanya jalankan CombatController jika Net RegisterHit tidak tersedia/tidak menembak (anti konflik double-attack!)
+    if Config.FastAttack and not hitFired then
         local cf = Core.GetCombatController()
         local ac = cf and cf.activeController
         if ac and ac.blades and #ac.blades > 0 then
@@ -2379,14 +2408,17 @@ function Core.FireAttackOnce(char, root, weapon, forceFallback)
                 ac.hitboxMagnitude = math.min(Config.HoverHeight + 45, Config.MaxHitRadius)
                 if typeof(ac.attack) == "function" then
                     ac:attack()
+                    hitFired = true
                 end
             end)
         end
     end
 
+    local firedBackup = false
     -- Cadangan M1 asli (selalu aktif saat DirectM1Mode, forceFallback, atau interval M1Backup)
     if (not hitFired) or forceFallback or State.DirectM1Mode or ((now - State.LastM1BackupAt) >= Config.M1BackupInterval) then
         State.LastM1BackupAt = now
+        firedBackup = true
         if weapon and weapon.Parent == char then pcall(function() weapon:Activate() end) end
         if (now - State.LastVUClickAt) >= 0.15 then
             State.LastVUClickAt = now
@@ -2395,6 +2427,10 @@ function Core.FireAttackOnce(char, root, weapon, forceFallback)
                 VU:ClickButton1(Vector2.zero)
             end)
         end
+    end
+
+    if hitFired or firedBackup then
+        State.LastAttackAt = now
     end
 end
 
@@ -2411,9 +2447,14 @@ function Core.FightSingleTarget(targetName, waitCF, allowBring, statusPrefix, ch
         Core.ResetTargetTrack(nil, 0)
         UI.SetStatus(statusPrefix .. "Waiting " .. targetName .. "...")
         if waitCF then
+            local lastWaitScan = 0
             Core.MoveTo(waitCF, function()
+                if not State.Running or not State.Alive then return true end
+                local now = os.clock()
+                if (now - lastWaitScan) < 0.15 then return false end
+                lastWaitScan = now
                 local _, _, r = Core.GetCharacter()
-                return not State.Running or not State.Alive or (r and Core.FindNearestMob(targetName, r) ~= nil)
+                return r ~= nil and Core.FindNearestMob(targetName, r) ~= nil
             end, statusPrefix .. "To " .. targetName, 8)
         end
         return false
@@ -2434,18 +2475,21 @@ function Core.FightSingleTarget(targetName, waitCF, allowBring, statusPrefix, ch
     if State.TargetTrack.mob ~= mob then
         Core.ResetTargetTrack(mob, mobHum.Health)
     elseif mobHum.Health < State.TargetTrack.lastHp then
+        local nowT = os.clock()
         State.TargetTrack.lastHp = mobHum.Health
-        State.TargetTrack.lastDamageAt = os.clock()
+        State.TargetTrack.lastDamageAt = nowT
+        State.TargetTrack.lastRealDamageAt = nowT
         State.TargetTrack.resyncTried = false
         if not State.DirectM1Mode then
             State.NetHitConfirmed = true
+            State.ConfirmedHitMode = State.HitMode
         end
         Core.MarkProgress(root.Position)
     end
 
     local noDmg = os.clock() - State.TargetTrack.lastDamageAt
-    -- Jika >= 0.9 detik tanpa damage, aktifkan DirectM1Mode agar avatar turun tepat di depan mob menghadap mob
-    if noDmg >= 0.9 then
+    -- Jika FastAtk OFF atau >= 0.95 detik tanpa damage, aktifkan Back-Facing DirectM1Mode agar pukulan M1 100% kena!
+    if (not Config.FastAttack) or noDmg >= 0.95 then
         State.DirectM1Mode = true
     end
 
@@ -2453,19 +2497,28 @@ function Core.FightSingleTarget(targetName, waitCF, allowBring, statusPrefix, ch
     local mobPos = mobRoot.Position
     local stableAnchor = (State.CombatLockMob == mob and State.BringAnchorPos and Core.IsNetworkOwnerSafe(mobRoot) and (mobPos - State.BringAnchorPos).Magnitude <= 14)
         and State.BringAnchorPos or mobPos
-    local hoverPos = State.DirectM1Mode
-        and Vector3.new(stableAnchor.X, stableAnchor.Y + 2.0, stableAnchor.Z + 4.2)
-        or Vector3.new(stableAnchor.X, stableAnchor.Y + activeHover, stableAnchor.Z)
+    local hoverPos = Core.ComputeCombatTargetCF(mobRoot, stableAnchor, activeHover, State.DirectM1Mode)
 
     if (root.Position - hoverPos).Magnitude > 26 then
-        Core.ClearCombatLock()
-        Core.MoveTo(Core.SafeUprightCF(hoverPos), function()
+        local keepDirect = State.DirectM1Mode
+        local reachedViaCancel = false
+        Core.ClearCombatLock(keepDirect)
+        local arrived = Core.MoveTo(Core.SafeUprightCF(hoverPos), function()
             if not State.Running or not State.Alive then return true end
-            if not mob.Parent or mobHum.Health <= 0 or Core.IsMobBlacklisted(mob) then return true end
+            if not mob.Parent or not mobRoot.Parent or mobHum.Health <= 0 or Core.IsMobBlacklisted(mob) then return true end
             local _, _, r = Core.GetCharacter()
-            return r and (r.Position - Vector3.new(mobRoot.Position.X, mobRoot.Position.Y + activeHover, mobRoot.Position.Z)).Magnitude <= 12
+            if not r then return true end
+            local liveGoal = Core.ComputeCombatTargetCF(mobRoot, mobRoot.Position, activeHover, keepDirect)
+            if (r.Position - liveGoal).Magnitude <= 10 then
+                reachedViaCancel = true
+                return true
+            end
+            return false
         end, statusPrefix .. "To " .. targetName, 6)
-        State.TargetTrack.lastDamageAt = os.clock()
+        State.DirectM1Mode = keepDirect
+        if arrived or reachedViaCancel then
+            State.TargetTrack.lastDamageAt = os.clock()
+        end
     end
 
     char, hum, root = Core.GetCharacter()
@@ -2790,6 +2843,44 @@ function Core.EnterSubmergedIsland()
     return false
 end
 
+function Core.ExitSubmergedIsland()
+    local char, hum, root = Core.GetCharacter()
+    if not root then return false end
+    if root.Position.Y > -500 then return true end
+
+    UI.SetStatus("Exiting Submerged...")
+    pcall(function() State.CommF:InvokeServer("requestEntrance", Config.Sea3Portals.CastleOnSea) end)
+    task.wait(0.55)
+    local _, _, r1 = Core.GetCharacter()
+    if r1 and r1.Position.Y > -500 then
+        Core.MarkProgress(r1.Position)
+        return true
+    end
+
+    if (os.clock() - State.LastSubmergedRespawnAt) > 20 then
+        State.LastSubmergedRespawnAt = os.clock()
+        Core.CancelMove(); Core.ClearCombatLock(); Core.DisableStabilizer()
+        UI.SetStatus("Submerged: Respawning out...")
+        local oldChar = char
+        pcall(function()
+            if hum and hum.Health > 0 then hum.Health = 0 elseif oldChar then oldChar:BreakJoints() end
+        end)
+        local dl = os.clock() + 10.0
+        while State.Alive and State.Running and os.clock() < dl do
+            local nc, nh, nr = Core.GetCharacter()
+            if nc and nc ~= oldChar and nr and nh and nh.Health > 0 then
+                task.wait(0.4)
+                if nr.Position.Y > -500 then Core.MarkProgress(nr.Position); return true end
+                break
+            end
+            task.wait(0.15)
+        end
+    end
+
+    local _, _, rf = Core.GetCharacter()
+    return rf ~= nil and rf.Position.Y > -500
+end
+
 function Core.EnsureIsland(stage)
     if not State.CommF then return false end
     local _, _, root = Core.GetCharacter()
@@ -2818,11 +2909,7 @@ function Core.EnsureIsland(stage)
     end
 
     if State.CurrentSea == 3 and root.Position.Y < -1000 and stage[6].Position.Y > -500 then
-        UI.SetStatus("Exiting Submerged...")
-        pcall(function() State.CommF:InvokeServer("requestEntrance", Config.Sea3Portals.CastleOnSea) end)
-        task.wait(0.5)
-        _, _, root = Core.GetCharacter()
-        if not root then return false end
+        return Core.ExitSubmergedIsland()
     end
 
     if State.CurrentSea == 3 and stage[6].Position.Y < -1000 then
@@ -3000,7 +3087,6 @@ function Core.RunAutoSea2Step(char, hum, root)
         end
 
         Core.SaveConfig()
-        Core.QueueAutoExecute()
         UI.SetStatus("Teleporting to Second Sea...")
         pcall(function() State.CommF:InvokeServer("TravelDressrosa") end)
         Core.MarkProgress(root.Position)
@@ -3224,13 +3310,18 @@ function Core.RunAutoSea3Step(char, hum, root)
     if killedIndra then
         State.CurrentMob = nil; Core.ClearCombatLock()
         UI.SetProgressText("Sea 3 Unlocked (6/6)")
-        Core.MoveTo(Core.ResolveNPCByName("Mr. Captain", Config.Sea3Unlock.MrCaptainCF), nil, "To Mr Captain", 6)
-        task.wait(0.25)
         Core.SaveConfig()
-        Core.QueueAutoExecute()
+        UI.SetStatus("Teleporting to Third Sea...")
         pcall(function() State.CommF:InvokeServer("TravelZou") end)
+        task.wait(1.6)
+        if State.Alive and State.Running then
+            if Core.MoveTo(Core.ResolveNPCByName("Mr. Captain", Config.Sea3Unlock.MrCaptainCF), nil, "To Mr Captain", 6) then
+                task.wait(0.25)
+                pcall(function() State.CommF:InvokeServer("TravelZou") end)
+                task.wait(2.0)
+            end
+        end
         Core.InvalidateSeaProgressCache()
-        task.wait(2.5)
         return
     end
 
@@ -3238,17 +3329,18 @@ function Core.RunAutoSea3Step(char, hum, root)
 
     if c.bartStatus ~= 3 then
         if c.bartStatus == 0 then
-            local qVis, qTitle, curK, reqK = Core.ReadQuestProgress(nil)
+            local qVis, qTitle, curK, reqK, _, hasReq = Core.ReadQuestProgress(nil)
             if State.WasBartiloQuestVisible and not qVis then
                 State.WasBartiloQuestVisible = false
                 Core.InvalidateSeaProgressCache()
                 task.wait(0.35)
                 return
             end
-            if qVis then State.WasBartiloQuestVisible = true end
-            if not qVis or Core.IsDifferentSeaQuest(qTitle, "Swan Pirate") then
+            local isWrongBartilo = qVis and (Core.IsDifferentSeaQuest(qTitle, "Swan Pirate") or (hasReq and reqK ~= 50))
+            if qVis and not isWrongBartilo then State.WasBartiloQuestVisible = true end
+            if (not qVis) or isWrongBartilo then
                 UI.SetProgressText("Bartilo Quest (1/6)")
-                if qVis and Core.IsDifferentSeaQuest(qTitle, "Swan Pirate") then
+                if isWrongBartilo then
                     pcall(function() State.CommF:InvokeServer("AbandonQuest") end)
                     task.wait(0.25)
                 end
@@ -3317,7 +3409,7 @@ function Core.RunAutoSea3Step(char, hum, root)
     end
 
     if Core.FindNearestMob("rip_indra", root) then
-        Core.FightSingleTarget("rip_indra", Config.Sea3Unlock.RipIndraWaitCF, false, "S3: ", char, hum, root)
+        Core.FightSingleTarget("rip_indra", nil, false, "S3: ", char, hum, root)
         return
     end
 
@@ -3325,7 +3417,12 @@ function Core.RunAutoSea3Step(char, hum, root)
         task.wait(0.25)
         pcall(function() State.CommF:InvokeServer("ZQuestProgress", "Begin") end)
         Core.InvalidateSeaProgressCache()
-        task.wait(1.0)
+        local waitDl = os.clock() + 4.0
+        while State.Alive and State.Running and os.clock() < waitDl do
+            local _, _, rChk = Core.GetCharacter()
+            if rChk and Core.FindNearestMob("rip_indra", rChk) then break end
+            task.wait(0.25)
+        end
     end
 end
 
@@ -3378,10 +3475,20 @@ function Core.FarmStageMobs(stage, level, char, hum, root)
             State.SpawnPatrolIndex = (State.SpawnPatrolIndex % #nodes) + 1
             State.LastSpawnPatrolAt = os.clock()
         end
-        Core.MoveTo(nodes[State.SpawnPatrolIndex] or nodes[1], function()
+        local lastScanAt = 0
+        local targetNode = nodes[State.SpawnPatrolIndex] or nodes[1]
+        local transitFar = (root.Position - targetNode.Position).Magnitude > 300
+        Core.MoveTo(targetNode, function()
+            if not State.Running or not State.Alive then return true end
+            local now = os.clock()
+            if (now - lastScanAt) < 0.15 then return false end
+            lastScanAt = now
             local _, _, r = Core.GetCharacter()
-            return not State.Running or not State.Alive or (r and Core.FindNearestMob(stage[3], r) ~= nil)
+            return r ~= nil and Core.FindNearestMob(stage[3], r) ~= nil
         end, "Finding " .. stage[3], 8)
+        if transitFar then
+            State.LastMobSeenAt = os.clock()
+        end
         return
     end
 
@@ -3396,18 +3503,21 @@ function Core.FarmStageMobs(stage, level, char, hum, root)
     if State.TargetTrack.mob ~= mob then
         Core.ResetTargetTrack(mob, mobHum.Health)
     elseif mobHum.Health < State.TargetTrack.lastHp then
+        local nowT = os.clock()
         State.TargetTrack.lastHp = mobHum.Health
-        State.TargetTrack.lastDamageAt = os.clock()
+        State.TargetTrack.lastDamageAt = nowT
+        State.TargetTrack.lastRealDamageAt = nowT
         State.TargetTrack.resyncTried = false
         if not State.DirectM1Mode then
             State.NetHitConfirmed = true
+            State.ConfirmedHitMode = State.HitMode
         end
         Core.MarkProgress(root.Position)
     end
 
     local noDmg = os.clock() - State.TargetTrack.lastDamageAt
-    -- Jika >= 0.9 detik tanpa damage, aktifkan DirectM1Mode agar avatar turun tepat di depan mob menghadap mob
-    if noDmg >= 0.9 then
+    -- Jika FastAtk OFF atau >= 0.95 detik tanpa damage, aktifkan Back-Facing DirectM1Mode agar pukulan M1 100% kena!
+    if (not Config.FastAttack) or noDmg >= 0.95 then
         State.DirectM1Mode = true
     end
 
@@ -3415,19 +3525,28 @@ function Core.FarmStageMobs(stage, level, char, hum, root)
     local mobPos = mobRoot.Position
     local stableAnchor = (State.CombatLockMob == mob and State.BringAnchorPos and Core.IsNetworkOwnerSafe(mobRoot) and (mobPos - State.BringAnchorPos).Magnitude <= 14)
         and State.BringAnchorPos or mobPos
-    local hoverPos = State.DirectM1Mode
-        and Vector3.new(stableAnchor.X, stableAnchor.Y + 2.0, stableAnchor.Z + 4.2)
-        or Vector3.new(stableAnchor.X, stableAnchor.Y + activeHover, stableAnchor.Z)
+    local hoverPos = Core.ComputeCombatTargetCF(mobRoot, stableAnchor, activeHover, State.DirectM1Mode)
 
     if (root.Position - hoverPos).Magnitude > 26 then
-        Core.ClearCombatLock()
-        Core.MoveTo(Core.SafeUprightCF(hoverPos), function()
+        local keepDirect = State.DirectM1Mode
+        local reachedViaCancel = false
+        Core.ClearCombatLock(keepDirect)
+        local arrived = Core.MoveTo(Core.SafeUprightCF(hoverPos), function()
             if not State.Running or not State.Alive then return true end
-            if not mob.Parent or mobHum.Health <= 0 or Core.IsMobBlacklisted(mob) then return true end
+            if not mob.Parent or not mobRoot.Parent or mobHum.Health <= 0 or Core.IsMobBlacklisted(mob) then return true end
             local _, _, r = Core.GetCharacter()
-            return r and (r.Position - Vector3.new(mobRoot.Position.X, mobRoot.Position.Y + activeHover, mobRoot.Position.Z)).Magnitude <= 12
+            if not r then return true end
+            local liveGoal = Core.ComputeCombatTargetCF(mobRoot, mobRoot.Position, activeHover, keepDirect)
+            if (r.Position - liveGoal).Magnitude <= 10 then
+                reachedViaCancel = true
+                return true
+            end
+            return false
         end, "To " .. stage[3], 6)
-        State.TargetTrack.lastDamageAt = os.clock()
+        State.DirectM1Mode = keepDirect
+        if arrived or reachedViaCancel then
+            State.TargetTrack.lastDamageAt = os.clock()
+        end
     end
 
     char, hum, root = Core.GetCharacter()
@@ -3474,7 +3593,7 @@ function Core.Step()
     if not lvObj then UI.SetStatus("Waiting data..."); return end
 
     local level = lvObj.Value
-    UI.LevelLabel.Text = string.format("Lv: %d / %d", level, Core.GetCurrentSeaCap())
+    UI.SetLevelText(string.format("Lv: %d / %d", level, Core.GetCurrentSeaCap()))
     Core.ProcessAutoStats()
 
     local char, hum, root = Core.GetCharacter()
@@ -3488,6 +3607,7 @@ function Core.Step()
         State.ForceUnstuckRequested = false
         State.DirectM1Mode = false
         State.NetHitConfirmed = false
+        State.ConfirmedHitMode = nil
         State.HitMode = 1
         Core.PerformUnstuck(true)
         return
@@ -3597,9 +3717,12 @@ function Core.Step()
         local moved = Core.MoveTo(standCF, nil, npcLabel, 5)
         char, hum, root = Core.GetCharacter()
         if not root then return end
-        if not moved and (root.Position - standCF.Position).Magnitude > 28 then return end
+        if not moved and (root.Position - standCF.Position).Magnitude > 28 then
+            task.wait(0.30)
+            return
+        end
 
-        if not isLive then task.wait(0.2) end
+        if not isLive then task.wait(0.22) end
         local liveCF, foundLive = Core.ResolveQuestNPCCF(stage)
         if foundLive then
             local liveStand = Core.SafeUprightCF(liveCF.Position + Vector3.new(0, 3.0, 0))
@@ -3611,7 +3734,6 @@ function Core.Step()
         end
 
         Core.EnableStabilizer(root, false)
-        Core.RequestStreamNear(stage[7].Position)
         task.wait(Config.QuestSettleDelay)
 
         UI.SetStatus("Take Quest: " .. stage[3])
@@ -3660,6 +3782,15 @@ function Core.Step()
                 State.QuestState = "TAKING_QUEST"
                 return
             end
+            -- Jika UI Quest standar Blox Fruits ada tapi tetap Visible=false setelah beberapa kali percobaan,
+            -- bersihkan kemungkinan quest nyangkut/tersembunyi di server lalu reset FSM agar stage & NPC dievaluasi ulang!
+            if Core.HasStandardQuestUI() then
+                UI.SetStatus("Clearing stale quest...")
+                pcall(function() State.CommF:InvokeServer("AbandonQuest") end)
+                task.wait(0.35)
+                Core.ResetQuestFSM()
+                return
+            end
             State.QuestTakeFailures = 0
             State.UIWasConfirmedVisible = false
             State.QuestCurrentCount = 0
@@ -3692,6 +3823,14 @@ function Core.Step()
         end
 
         if qVis then
+            if Core.IsDifferentSeaQuest(qTitle, stage[3]) then
+                UI.SetStatus("Abandon wrong quest...")
+                Core.ClearCombatLock()
+                pcall(function() State.CommF:InvokeServer("AbandonQuest") end)
+                task.wait(0.18)
+                Core.ResetQuestFSM()
+                return
+            end
             State.UIWasConfirmedVisible = true
             if hasCur then
                 if curK > State.QuestCurrentCount then Core.MarkProgress(root.Position) end
@@ -3723,7 +3862,11 @@ function Core.Step()
         end
 
         UI.SetProgressText(string.format("%s (%d/%d)", stage[3], State.QuestCurrentCount, State.QuestRequiredCount))
-        if not Core.EnsureIsland(stage) then return end
+        local needIslandCheck = (State.CombatLockMob == nil)
+            or (State.CurrentSea == 1 and (root.Position.X > Config.Sea1Portals.FishmanXThreshold or stage[6].Position.X > Config.Sea1Portals.FishmanXThreshold))
+            or (State.CurrentSea == 2 and root.Position.Z > 20000 and stage[6].Position.Z < 20000)
+            or (State.CurrentSea == 3 and ((root.Position.Y < -1000 and stage[6].Position.Y > -500) or (stage[6].Position.Y < -1000 and root.Position.Y > -1000)))
+        if needIslandCheck and not Core.EnsureIsland(stage) then return end
 
         char, hum, root = Core.GetCharacter()
         if not root then return end
@@ -3753,7 +3896,7 @@ task.spawn(function()
     while State.Alive do
         task.wait(Config.FastAttack and Config.AttackInterval or 0.20)
         local activeCombat = (State.QuestState == "FARMING" or State.QuestState == "SEA2_QUEST" or State.QuestState == "SEA3_QUEST")
-        if State.Running and State.MainLoopStarted and activeCombat and (not State.MoveActive) and (not State.BusyKeyInteract) then
+        if State.Running and State.MainLoopStarted and activeCombat and (not State.MoveActive) and (not State.BusyKeyInteract) and (not State.IsEvading) then
             pcall(function()
                 local char, hum, root = Core.GetCharacter()
                 if not char or not hum or not root then return end
@@ -3799,6 +3942,10 @@ function UI.SetRunning(on)
     State.Running = on
     UI.SyncToggleVisuals()
     if not on then
+        State.CurrentMob = nil
+        State.IsEvading = false
+        State.EvadeBaseY = nil
+        State.BusyKeyInteract = false
         Core.CancelMove(); Core.ClearCombatLock(); Core.DisableStabilizer(); Core.RestoreCharacterPhysics()
         UI.SetStatus("Stopped")
     else
@@ -3814,7 +3961,14 @@ function UI.SetRunning(on)
         State.ForceUnstuckRequested = false
         State.DirectM1Mode = false
         State.NetHitConfirmed = false
+        State.ConfirmedHitMode = nil
         State.HitMode = 1
+        State.LastStreamAt = 0
+        State.LastStreamPos = nil
+        State.CachedAltQuestFrame = nil
+        State.IsEvading = false
+        State.EvadeBaseY = nil
+        State.NameMatchCache = {}
         Core.InvalidateSeaProgressCache()
         Core.ResetQuestFSM()
         Core.MarkProgress(nil)
@@ -3853,25 +4007,6 @@ function UI.BindEvents()
     UI.NextSeaBtn.MouseButton1Click:Connect(function() Config.AutoNextSea = not Config.AutoNextSea; UI.RefreshSwitchButtons(); Core.InvalidateSeaProgressCache(); Core.SaveConfig() end)
     UI.HakiBtn.MouseButton1Click:Connect(function() Config.AutoHaki = not Config.AutoHaki; UI.RefreshSwitchButtons(); Core.SaveConfig() end)
 
-    UI.TeamBtn.MouseButton1Click:Connect(function()
-        Config.Team = (Config.Team == "Pirates") and "Marines" or "Pirates"
-        UI.RefreshSwitchButtons()
-        Core.SaveConfig()
-        if State.CommF then
-            task.spawn(function() pcall(function() State.CommF:InvokeServer("SetTeam", Config.Team) end) end)
-        end
-    end)
-
-    UI.AutoExecBtn.MouseButton1Click:Connect(function()
-        Config.AutoExecute = not Config.AutoExecute
-        UI.RefreshSwitchButtons()
-        Core.SaveConfig()
-        if Config.AutoExecute then
-            State.TeleportQueued = false
-            Core.QueueAutoExecute()
-        end
-    end)
-
     UI.SpeedBtn.MouseButton1Click:Connect(function()
         if Config.SpeedMode == "Fast" then
             Config.SpeedMode = "Turbo"
@@ -3894,24 +4029,38 @@ function UI.BindEvents()
     end)
 
     local dragPanel, dragFloat, floatMoved = false, false, false
-    local pStart, pOrigin, fStart, fOrigin
+    local pStart, pOrigin, fStart, fOrigin, panelInput, floatInput
+
+    local function ClampToViewport(x, y, w, h)
+        local cam = workspace.CurrentCamera
+        local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
+        local maxX = math.max(8, vp.X - w - 4)
+        local maxY = math.max(8, vp.Y - h - 4)
+        return math.clamp(x, 4, maxX), math.clamp(y, 4, maxY)
+    end
 
     UI.Header.InputBegan:Connect(function(input)
         if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
-            dragPanel = true; pStart = input.Position; pOrigin = UI.Main.Position
+            dragPanel = true; panelInput = input; pStart = input.Position; pOrigin = UI.Main.Position
             local c
             c = input.Changed:Connect(function()
-                if input.UserInputState == Enum.UserInputState.End then dragPanel = false; if c then c:Disconnect() end end
+                if input.UserInputState == Enum.UserInputState.End or input.UserInputState == Enum.UserInputState.Cancel then
+                    if panelInput == input then dragPanel = false; panelInput = nil end
+                    if c then c:Disconnect() end
+                end
             end)
         end
     end)
 
     UI.FloatBtn.InputBegan:Connect(function(input)
         if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
-            dragFloat = true; floatMoved = false; fStart = input.Position; fOrigin = UI.FloatBtn.Position
+            dragFloat = true; floatInput = input; floatMoved = false; fStart = input.Position; fOrigin = UI.FloatBtn.Position
             local c
             c = input.Changed:Connect(function()
-                if input.UserInputState == Enum.UserInputState.End then dragFloat = false; if c then c:Disconnect() end end
+                if input.UserInputState == Enum.UserInputState.End or input.UserInputState == Enum.UserInputState.Cancel then
+                    if floatInput == input then dragFloat = false; floatInput = nil end
+                    if c then c:Disconnect() end
+                end
             end)
         end
     end)
@@ -3921,15 +4070,20 @@ function UI.BindEvents()
     end)
 
     Conn.UISChanged = UIS.InputChanged:Connect(function(input)
-        if input.UserInputType ~= Enum.UserInputType.Touch and input.UserInputType ~= Enum.UserInputType.MouseMovement then return end
-        if dragPanel then
+        local isTouch = (input.UserInputType == Enum.UserInputType.Touch)
+        local isMouse = (input.UserInputType == Enum.UserInputType.MouseMovement)
+        if not isTouch and not isMouse then return end
+
+        if dragPanel and (isMouse or input == panelInput) then
             local d = input.Position - pStart
-            UI.Main.Position = UDim2.new(pOrigin.X.Scale, pOrigin.X.Offset + d.X, pOrigin.Y.Scale, pOrigin.Y.Offset + d.Y)
-        elseif dragFloat then
+            local nx, ny = ClampToViewport(pOrigin.X.Offset + d.X, pOrigin.Y.Offset + d.Y, UI.Main.AbsoluteSize.X, 40)
+            UI.Main.Position = UDim2.new(pOrigin.X.Scale, nx, pOrigin.Y.Scale, ny)
+        elseif dragFloat and (isMouse or input == floatInput) then
             local d = input.Position - fStart
             if d.Magnitude > 6 then floatMoved = true end
             if floatMoved then
-                UI.FloatBtn.Position = UDim2.new(fOrigin.X.Scale, fOrigin.X.Offset + d.X, fOrigin.Y.Scale, fOrigin.Y.Offset + d.Y)
+                local nx, ny = ClampToViewport(fOrigin.X.Offset + d.X, fOrigin.Y.Offset + d.Y, UI.FloatBtn.AbsoluteSize.X, UI.FloatBtn.AbsoluteSize.Y)
+                UI.FloatBtn.Position = UDim2.new(fOrigin.X.Scale, nx, fOrigin.Y.Scale, ny)
             end
         end
     end)
@@ -3942,12 +4096,6 @@ function UI.BindEvents()
         pcall(function() VU:CaptureController(); VU:ClickButton2(Vector2.zero) end)
     end)
 
-    Conn.OnTeleport = LP.OnTeleport:Connect(function(tpState)
-        if Config.AutoExecute and tpState == Enum.TeleportState.Started then
-            Core.SaveConfig()
-            Core.QueueAutoExecute()
-        end
-    end)
 end
 
 UI.BindEvents()
@@ -3955,7 +4103,7 @@ UI.BindEvents()
 -- ================= CLEANUP =================
 
 function Core.DisconnectInputListeners()
-    for _, key in ipairs({ "UISChanged", "UISBegan", "Idled", "OnTeleport" }) do
+    for _, key in ipairs({ "UISChanged", "UISBegan", "Idled" }) do
         if Conn[key] then Conn[key]:Disconnect(); Conn[key] = nil end
     end
 end
@@ -3978,7 +4126,7 @@ if State.CurrentSea == 0 then
     end
 end
 
-UI.TitleLabel.Text = "Tine Hub v21F (" .. UI.GetSeaBadgeText() .. ")"
+UI.TitleLabel.Text = "Tine Hub v26 (" .. UI.GetSeaBadgeText() .. ")"
 UI.RefreshSwitchButtons()
 
 if State.CurrentSea == 0 then
@@ -4001,12 +4149,12 @@ if not State.CommF then
     return
 end
 
--- Tunggu layar opsi Marine / Pirate muncul (bila belum pilih tim), lalu otomatis pilih tim & lanjut eksekusi!
-if not Core.WaitAndSelectTeam() then
-    State.InitErrorReason = "Team selection timed out"
-    State.Running = false; State.Alive = false
-    UI.SyncToggleVisuals(); UI.SetStatus(State.InitErrorReason); Core.DisconnectInputListeners()
-    return
+if not LP.Team then
+    UI.SetStatus("Select team first...")
+    while State.Alive and not LP.Team do
+        task.wait(0.25)
+    end
+    if not State.Alive then return end
 end
 
 if not LP.Character then
@@ -4015,12 +4163,6 @@ if not LP.Character then
     while State.Alive and (not LP.Character) and os.clock() < spawnDl do
         task.wait(0.15)
     end
-end
-
--- Daftarkan Auto-Execute untuk teleport berikutnya (Sea 1 -> Sea 2 -> Sea 3 / Server Hop)
-if Config.AutoExecute then
-    Core.SaveConfig()
-    Core.QueueAutoExecute()
 end
 
 local Data = LP:WaitForChild("Data", 30)
@@ -4042,7 +4184,8 @@ UI.SetStatus("Ready (" .. UI.GetSeaBadgeText() .. " | " .. Config.WeaponType .. 
 
 task.spawn(function()
     while State.Alive do
-        task.wait(0.02)
+        local isCombatLoop = (State.QuestState == "FARMING" or State.QuestState == "SEA2_QUEST" or State.QuestState == "SEA3_QUEST")
+        task.wait(isCombatLoop and 0.02 or 0.08)
         if State.Running then
             local ok, err = pcall(Core.Step)
             if not ok then
@@ -4053,4 +4196,4 @@ task.spawn(function()
     end
 end)
 
-print(string.format("[TineHub] Auto Farm v21 Final loaded (Sea %d | PlaceId %d | %s)", State.CurrentSea, game.PlaceId, Config.WeaponType))
+print(string.format("[TineHub] Auto Farm v26 Final loaded (Sea %d | PlaceId %d | %s)", State.CurrentSea, game.PlaceId, Config.WeaponType))
