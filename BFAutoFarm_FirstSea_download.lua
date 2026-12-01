@@ -1,10 +1,10 @@
 --[[
-    TINE HUB - BLOX FRUITS AUTO LEVEL (SEA 1, SEA 2 & SEA 3: LV 1-2800) [V22.2 FULL AUDIT EDITION]
+    TINE HUB - BLOX FRUITS AUTO LEVEL (SEA 1, SEA 2 & SEA 3: LV 1-2800) [V22.3 ZERO-MISS HIT ENGINE]
     Single File | < 25 Top-Level Locals | Pure ASCII | Force-Clean Old UI | Zero-Lag O(1) RichText-Safe Quest Engine
-    No Safe Mode (Fast/Turbo Only, Non-Stop Overhead Combat) | Strict Overhead Hover (16 Studs, Never Dives Into NPC)
-    Proven V22 Hit Engine (Self-Locking Net RegisterHit + CombatController + M1 Backup) + <=58-Stud Server Cap
-    2-Leg Obstacle-Clearance Cruise + Indoor-Safe Recovery | 16Hz Y-Guarded BringMob | 10Hz Cached DeathMonitor
-    Exact 2:1 Proportional Auto-Stats | Live-First 3-Tier NPC Resolver | Deadlock-Proof Quest FSM | AutoTeam + AutoExec
+    No Safe Mode (Fast/Turbo Only) | Dual-Layer Overhead Hit Engine (4-Mode Net RegisterHit + Overhead Angled M1 Strike)
+    Real VirtualInputManager + Safe-Screen Click/Touch + LeftClickRemote + Exclusive CombatController Fallback
+    Never Dives Into NPC Face (Stays Overhead Y+7.5..14 Aimed Downward When M1 Needed) | 1-Shot Damage Confirm Fix
+    2-Leg Obstacle-Clearance Cruise + Indoor Recovery | 16Hz Y-Guarded BringMob | 10Hz Cached DeathMonitor | AutoTeam
 
     COORDINATE / BUILD NOTE:
     Koordinat CFrame di Config & SeaDB bersifat update-dependent (terutama jika ada map rework).
@@ -23,6 +23,8 @@ local TweenService = game:GetService("TweenService")
 local UIS = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
 local HttpService = game:GetService("HttpService")
+local okVIM, VIM = pcall(function() return game:GetService("VirtualInputManager") end)
+if not okVIM then VIM = nil end
 
 -- Aman untuk folder autoexec: tunggu LocalPlayer benar-benar siap saat baru masuk server
 local LP = Players.LocalPlayer
@@ -70,7 +72,7 @@ local Config = {
     AutoTeam = true,           -- Otomatis pilih Marine/Pirate saat masuk layar pemilihan tim
     AutoExecute = true,        -- Otomatis re-execute saat pindah Sea / Teleport (via queue_on_teleport)
     AutoExecUrl = "",          -- Opsional: isi URL raw GitHub file ini (atau set getgenv().TineHubUrl di loader)
-    ConfigFile = "tine_hub_v22_2_cfg.json",
+    ConfigFile = "tine_hub_v22_3_cfg.json",
 
     WeaponType = "Melee",      -- "Melee" / "Sword"
     AutoStatsMode = "Melee",   -- "Melee" / "Melee+Def" / "Sword" / "Sword+Def" / "OFF"
@@ -80,10 +82,12 @@ local Config = {
     SpeedPresets = { Fast = 325, Turbo = 360 },
     TweenSpeed = 325,          -- Kecepatan cruise aktif (bisa diganti live lewat UI)
     ShortHopBoost = 35,        -- Bonus kecepatan untuk lompatan dekat <= 150 studs antar mob/NPC
-    HoverHeight = 16,          -- 16 studs di atas kepala mob: tidak kena hit NPC & tetap masuk FastAttack!
-    HoverMin = 10,
+    HoverHeight = 14,          -- 14 studs di atas kepala mob (Net FastAttack); otomatis turun ke Overhead M1 (9.0) bila Net ditolak
+    HoverMin = 8,
     HoverMax = 35,
     HoverStep = 2,
+    OverheadM1High = 9.0,      -- Tinggi Overhead M1 Strike tahap 1 (tetap di atas kepala NPC, aman dari hit horizontal NPC!)
+    OverheadM1Low = 7.5,       -- Tinggi Overhead M1 Strike tahap 2 (untuk style melee awal berjarak pendek seperti Combat Lv.1)
 
     BringMobRadius = 240,      -- Radius tarik optimal (anti nyangkut tembok Factory/Cursed Ship)
     BringMobMaxDY = 60,        -- Batas beda ketinggian Y agar tidak menarik mob lintas lantai/tebing
@@ -91,8 +95,8 @@ local Config = {
     DeathMonitorInterval = 0.10,-- 10Hz DeathMonitor (bebas lag alokasi string 60 FPS)
     MaxHitBatch = 16,          -- Hit hingga 16 mob sekaligus per paket RegisterHit
     MaxHitRadius = 58,         -- Batas aman validasi jarak server Blox Fruits (<= 60 studs)
-    StuckResyncDelay = 2.2,
-    StuckSkipDelay = 5.0,
+    StuckResyncDelay = 4.5,    -- Beri cukup waktu untuk rotasi 4 Net HitMode + Overhead M1 Strike sebelum resync
+    StuckSkipDelay = 8.5,
     StuckBlacklistTime = 6.5,
 
     -- Global Anti-Stuck Watchdog (Context-Aware)
@@ -254,6 +258,12 @@ local State = {
     NameMatchCache = {},
     HitMode = 1,
     ConfirmedHitMode = nil,
+    NetHitConfirmed = false,
+    OverheadM1Mode = false,
+    StrikeHeight = Config.OverheadM1High,
+    ConfirmedStrikeHeight = nil,
+    ComboIndex = 1,
+    NetSeed = nil,
     StatPending = false,
     LastHitModeSwapAt = 0,
     LastVUClickAt = 0,
@@ -678,7 +688,7 @@ function UI.Build()
     header.Parent = main
     UI.Header = header
 
-    UI.TitleLabel = MakeLabel(header, UDim2.new(1, -30, 1, 0), UDim2.new(0, 6, 0, 0), "Tine Hub v22.2 (" .. UI.GetSeaBadgeText() .. ")", Colors.Text, 14, true)
+    UI.TitleLabel = MakeLabel(header, UDim2.new(1, -30, 1, 0), UDim2.new(0, 6, 0, 0), "Tine Hub v22.3 (" .. UI.GetSeaBadgeText() .. ")", Colors.Text, 14, true)
     UI.MinBtn = MakeBtn(header, UDim2.new(0, 24, 0, 24), UDim2.new(1, -24, 0, 0), "_", Colors.Btn)
     UI.MinBtn.BorderSizePixel = 0
 
@@ -687,7 +697,7 @@ function UI.Build()
     UI.StatusLabel   = MakeLabel(main, UDim2.new(1, -12, 0, 18), UDim2.new(0, 6, 0, 64), "Status: Starting...", Color3.fromRGB(160, 220, 255), 13, true)
 
     UI.HeightMinusBtn = MakeBtn(main, UDim2.new(0, 34, 0, 24), UDim2.new(0, 6, 0, 88), "-", Colors.Btn)
-    UI.HeightLabel    = MakeLabel(main, UDim2.new(1, -80, 0, 24), UDim2.new(0, 40, 0, 88), "Hover: 16", Colors.Text, 13, false)
+    UI.HeightLabel    = MakeLabel(main, UDim2.new(1, -80, 0, 24), UDim2.new(0, 40, 0, 88), "Hover: 14", Colors.Text, 13, false)
     UI.HeightPlusBtn  = MakeBtn(main, UDim2.new(0, 34, 0, 24), UDim2.new(1, -40, 0, 88), "+", Colors.Btn)
 
     UI.WeaponBtn   = MakeBtn(main, UDim2.new(0.5, -9, 0, 26), UDim2.new(0, 6, 0, 118), "Wep: " .. Config.WeaponType, Colors.Btn)
@@ -707,7 +717,7 @@ function UI.Build()
     UI.UnstuckBtn  = MakeBtn(main, UDim2.new(0.5, -9, 0, 26), UDim2.new(0.5, 3, 0, 278), "Unstuck", Colors.Warn)
 
     UI.ToggleBtn   = MakeBtn(main, UDim2.new(1, -12, 0, 30), UDim2.new(0, 6, 0, 310), "STOP FARM", Colors.Stop)
-    UI.FooterLabel = MakeLabel(main, UDim2.new(1, -12, 0, 16), UDim2.new(0, 6, 0, 344), "V22.2 Audited 1-2800 | [RightShift]", Colors.SubText, 12, false)
+    UI.FooterLabel = MakeLabel(main, UDim2.new(1, -12, 0, 16), UDim2.new(0, 6, 0, 344), "V22.3 Zero-Miss 1-2800 | [RightShift]", Colors.SubText, 12, false)
 end
 
 UI.Build()
@@ -1599,6 +1609,30 @@ function Core.ResetTargetTrack(mob, hp)
     State.TargetTrack.lastHp = hp or 0
     State.TargetTrack.lastDamageAt = os.clock()
     State.TargetTrack.resyncTried = false
+    if State.NetHitConfirmed then
+        State.OverheadM1Mode = false
+    elseif State.ConfirmedStrikeHeight then
+        State.OverheadM1Mode = true
+        State.StrikeHeight = State.ConfirmedStrikeHeight
+    else
+        State.OverheadM1Mode = false
+        State.StrikeHeight = Config.OverheadM1High
+    end
+end
+
+-- Catat konfirmasi damage (dipanggil saat HP mob berkurang ATAU mob mati 1-shot!)
+function Core.ConfirmDamageHit(rootPos)
+    local nowT = os.clock()
+    State.TargetTrack.lastDamageAt = nowT
+    State.TargetTrack.lastRealDamageAt = nowT
+    State.TargetTrack.resyncTried = false
+    if State.OverheadM1Mode then
+        State.ConfirmedStrikeHeight = State.StrikeHeight
+    else
+        State.NetHitConfirmed = true
+        State.ConfirmedHitMode = State.HitMode
+    end
+    if rootPos then Core.MarkProgress(rootPos) end
 end
 
 -- Turbo Cluster Targeting: pilih gerombolan mob terpadat terdekat + filter lapisan Y Skylands!
@@ -2108,6 +2142,9 @@ function Core.StartBackgroundServices()
                 return
             end
             if not mobRoot or not mobHum or mobHum.Health <= 0 then
+                if State.TargetTrack.mob == mob and State.TargetTrack.lastHp > 0 then
+                    Core.ConfirmDamageHit(root.Position)
+                end
                 -- Instant Pile-Chain: langsung kunci mob hidup berikutnya di tumpukan yang sama tanpa tunggu loop utama!
                 local nextMob = State.BringTargetName and Core.FindNextMobInPile(State.BringTargetName, root, 36) or nil
                 if nextMob then
@@ -2144,10 +2181,22 @@ function Core.StartBackgroundServices()
                 end
             end
 
-            -- Strict Overhead Hover: SELALU kunci posisi tepat di ATAS kepala mob (tidak pernah turun ke muka NPC!)
-            local lockHover = math.max(State.CombatLockHover or Config.HoverHeight, Config.HoverMin)
-            local lockPos = Vector3.new(anchorPos.X, anchorPos.Y + lockHover + extraY, anchorPos.Z)
-            local targetCF = Core.SafeUprightCF(lockPos)
+            -- Dual-Layer Overhead Lock:
+            -- 1) Net FastAttack aktif: melayang tegak di Config.HoverHeight (14+ studs)
+            -- 2) Overhead M1 Strike: tetap di ATAS kepala mob (Y + 9.0 / 7.5, offset Z 1.8) menghadap ke bawah ke arah mob
+            --    sehingga hitbox M1 asli 100% menembus mob dari atas & karakter TIDAK pernah turun ke depan muka NPC!
+            local lockPos
+            local targetCF
+            if State.OverheadM1Mode then
+                local strikeH = math.clamp(State.StrikeHeight or Config.OverheadM1High, 6.8, Config.HoverMax)
+                lockPos = Vector3.new(anchorPos.X, anchorPos.Y + strikeH + extraY, anchorPos.Z + 1.8)
+                local aimPos = Vector3.new(anchorPos.X, anchorPos.Y + 1.4 + (extraY * 0.4), anchorPos.Z)
+                targetCF = CFrame.lookAt(lockPos, aimPos)
+            else
+                local lockHover = math.max(State.CombatLockHover or Config.HoverHeight, Config.HoverMin)
+                lockPos = Vector3.new(anchorPos.X, anchorPos.Y + lockHover + extraY, anchorPos.Z)
+                targetCF = Core.SafeUprightCF(lockPos)
+            end
 
             local curPos = root.Position
             local dist = (curPos - lockPos).Magnitude
@@ -2165,7 +2214,8 @@ function Core.StartBackgroundServices()
                 local alpha = math.clamp((dt or 0.016) * 22, 0.20, 1)
                 local nx = curPos.X + (lockPos.X - curPos.X) * alpha
                 local nz = curPos.Z + (lockPos.Z - curPos.Z) * alpha
-                root.CFrame = Core.SafeUprightCF(Vector3.new(nx, lockPos.Y, nz))
+                local upPos = Vector3.new(nx, lockPos.Y, nz)
+                root.CFrame = State.OverheadM1Mode and CFrame.lookAt(upPos, Vector3.new(anchorPos.X, anchorPos.Y + 1.4, anchorPos.Z)) or Core.SafeUprightCF(upPos)
             else
                 root.CFrame = root.CFrame:Lerp(targetCF, math.clamp((dt or 0.016) * 22, 0.20, 1))
             end
@@ -2282,6 +2332,17 @@ function Core.ResolveNetAttackRemotes()
                     end
                 end
             end
+            if not State.NetSeed then
+                local seedObj = net:FindFirstChild("seed")
+                if seedObj and seedObj:IsA("RemoteFunction") then
+                    -- Jangan blokir thread utama: ambil seed hanya jika tersedia sebagai ValueObject/Attribute
+                elseif seedObj and seedObj:IsA("ValueBase") then
+                    State.NetSeed = seedObj.Value
+                else
+                    local attrSeed = net:GetAttribute("seed") or net:GetAttribute("Seed")
+                    if attrSeed then State.NetSeed = attrSeed end
+                end
+            end
         end
     end)
     return State.NetRegisterAttack, State.NetRegisterHit
@@ -2351,8 +2412,6 @@ function Core.EquipWeapon(char, hum)
                 return tool
             end
         end
-        -- Fallback aman: jika kategori yang dipilih belum dimiliki (misal pilih Sword tapi belum punya pedang),
-        -- atau Melee memakai nama Fighting Style baru, otomatis equip Melee agar tidak pernah berhenti memukul!
         if eq and Core.ToolMatchesCategory(eq, "Melee") then return eq end
         for _, tool in ipairs(bp:GetChildren()) do
             if Core.ToolMatchesCategory(tool, "Melee") then
@@ -2389,19 +2448,28 @@ function Core.EnableHaki(char)
     end
 end
 
--- Pilih body-part yang valid untuk server Blox Fruits RE/RegisterHit (Head / RightLowerLeg / UpperTorso, BUKAN HumanoidRootPart!)
-function Core.GetValidHitPart(mob)
+-- Pilih body-part yang valid untuk server Blox Fruits RE/RegisterHit (dukung preferHead & preferLimb untuk boss/mob R6-R15)
+function Core.GetValidHitPart(mob, preferLimb)
     if not mob then return nil end
-    local p = mob:FindFirstChild("Head")
-        or mob:FindFirstChild("RightLowerLeg")
-        or mob:FindFirstChild("UpperTorso")
-        or mob:FindFirstChild("LeftLowerLeg")
-        or mob:FindFirstChild("Torso")
-        or mob:FindFirstChild("HumanoidRootPart")
+    local p
+    if preferLimb then
+        p = mob:FindFirstChild("RightLowerLeg")
+            or mob:FindFirstChild("UpperTorso")
+            or mob:FindFirstChild("HumanoidRootPart")
+            or mob:FindFirstChild("Torso")
+            or mob:FindFirstChild("Head")
+    else
+        p = mob:FindFirstChild("Head")
+            or mob:FindFirstChild("RightLowerLeg")
+            or mob:FindFirstChild("UpperTorso")
+            or mob:FindFirstChild("LeftLowerLeg")
+            or mob:FindFirstChild("Torso")
+            or mob:FindFirstChild("HumanoidRootPart")
+    end
     return (p and p:IsA("BasePart")) and p or nil
 end
 
-function Core.GetBladeHits(root, maxRadius, priorityMob)
+function Core.GetBladeHits(root, maxRadius, priorityMob, preferLimb)
     local candidates = {}
     local enemies = workspace:FindFirstChild("Enemies")
     if not enemies or not root then return {} end
@@ -2414,7 +2482,7 @@ function Core.GetBladeHits(root, maxRadius, priorityMob)
             local mobHum = mob:FindFirstChildOfClass("Humanoid")
             local mobRoot = mob:FindFirstChild("HumanoidRootPart")
             if mobHum and mobRoot and mobHum.Health > 0 then
-                local hitPart = Core.GetValidHitPart(mob)
+                local hitPart = Core.GetValidHitPart(mob, preferLimb)
                 if hitPart then
                     local dist = (rootPos - hitPart.Position).Magnitude
                     if dist <= limit then
@@ -2442,6 +2510,9 @@ function Core.GetBladeHits(root, maxRadius, priorityMob)
 end
 
 function Core.MakeAttackSessionId()
+    if State.NetSeed and typeof(State.NetSeed) == "string" and State.NetSeed ~= "" then
+        return State.NetSeed
+    end
     local uidStr = tostring(LP.UserId)
     local prefix = (#uidStr >= 4) and string.sub(uidStr, 2, 4) or uidStr
     local coStr = tostring(coroutine.running())
@@ -2449,12 +2520,100 @@ function Core.MakeAttackSessionId()
     return prefix .. suffix
 end
 
+-- Hitung titik klik aman di layar (TIDAK pernah mengenai Topbar (0,0) atau tombol Tine Hub UI!)
+function Core.GetSafeClickPoint(targetMob)
+    local cam = workspace.CurrentCamera
+    local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
+    local cx, cy = math.floor(vp.X * 0.65), math.floor(vp.Y * 0.50)
+
+    local function IsInsideUI(px, py)
+        local frames = { UI.Main, UI.FloatBtn }
+        for _, fr in ipairs(frames) do
+            if fr and fr.Visible then
+                local p = fr.AbsolutePosition
+                local s = fr.AbsoluteSize
+                if px >= (p.X - 6) and px <= (p.X + s.X + 6) and py >= (p.Y - 6) and py <= (p.Y + s.Y + 6) then
+                    return true
+                end
+            end
+        end
+        return false
+    end
+
+    if cam and targetMob and targetMob.Parent then
+        local hitPart = targetMob:FindFirstChild("Head") or targetMob:FindFirstChild("HumanoidRootPart")
+        if hitPart then
+            local okP, screenPos, onScreen = pcall(function() return cam:WorldToViewportPoint(hitPart.Position) end)
+            if okP and onScreen and screenPos.Z > 0 then
+                local sx = math.clamp(math.floor(screenPos.X), 80, math.max(90, math.floor(vp.X) - 80))
+                local sy = math.clamp(math.floor(screenPos.Y), 90, math.max(100, math.floor(vp.Y) - 90))
+                if not IsInsideUI(sx, sy) then
+                    return sx, sy
+                end
+            end
+        end
+    end
+
+    if IsInsideUI(cx, cy) then
+        cx = math.floor(vp.X * 0.78)
+        cy = math.floor(vp.Y * 0.45)
+        if IsInsideUI(cx, cy) then
+            cx = math.floor(vp.X * 0.50)
+            cy = math.floor(vp.Y * 0.78)
+        end
+    end
+    return math.clamp(cx, 80, math.max(90, math.floor(vp.X) - 80)), math.clamp(cy, 90, math.max(100, math.floor(vp.Y) - 90))
+end
+
+-- Kirim ayunan M1 asli via Tool:Activate + LeftClickRemote + VirtualInputManager (Mouse/Touch) + VirtualUser di titik aman
+function Core.SendRealM1Click(char, root, weapon, targetMob)
+    if weapon and weapon.Parent == char then
+        pcall(function() weapon:Activate() end)
+        local lcr = weapon:FindFirstChild("LeftClickRemote")
+        if lcr and lcr:IsA("RemoteEvent") and root and targetMob and targetMob.Parent then
+            local mr = targetMob:FindFirstChild("HumanoidRootPart")
+            if mr then
+                local dir = (mr.Position - root.Position)
+                dir = (dir.Magnitude > 0.01) and dir.Unit or Vector3.new(0, -1, 0)
+                State.ComboIndex = (State.ComboIndex % 4) + 1
+                pcall(function() lcr:FireServer(dir, State.ComboIndex) end)
+            end
+        end
+    end
+
+    local now = os.clock()
+    if (now - State.LastVUClickAt) < 0.12 then return end
+    State.LastVUClickAt = now
+
+    local cx, cy = Core.GetSafeClickPoint(targetMob)
+    local vimSent = false
+    if VIM then
+        local okV = pcall(function()
+            VIM:SendMouseButtonEvent(cx, cy, 0, true, game, 0)
+            VIM:SendMouseButtonEvent(cx, cy, 0, false, game, 0)
+        end)
+        if okV then vimSent = true end
+        if UIS.TouchEnabled and not UIS.MouseEnabled then
+            pcall(function()
+                VIM:SendTouchEvent(99, 0, cx, cy)
+                VIM:SendTouchEvent(99, 2, cx, cy)
+            end)
+        end
+    end
+    if not vimSent then
+        pcall(function()
+            VU:CaptureController()
+            VU:ClickButton1(Vector2.new(cx, cy))
+        end)
+    end
+end
+
 function Core.FireAttackOnce(char, root, weapon, forceFallback)
     local now = os.clock()
-    local minGap = Config.FastAttack and Config.AttackInterval or 0.22
+    local minGap = Config.FastAttack and Config.AttackInterval or 0.20
     if now - State.LastAttackAt < minGap then return end
 
-    -- Pastikan senjata BENAR-BENAR sudah terpegang di dalam Character sebelum mengirim paket attack!
+    -- Pastikan senjata BENAR-BENAR sudah terpegang di dalam Character sebelum menyerang!
     if not weapon or weapon.Parent ~= char then
         local hum = char:FindFirstChildOfClass("Humanoid")
         if hum then
@@ -2467,13 +2626,11 @@ function Core.FireAttackOnce(char, root, weapon, forceFallback)
         return
     end
 
-    State.LastAttackAt = now
-
-    -- Jika selama >= 0.65 detik belum ada damage masuk, rotasi otomatis HitMode (1 <-> 2); jika sudah kena, kunci!
-    if forceFallback and (now - State.LastHitModeSwapAt) >= 0.65 then
+    -- Rotasi cepat 4 Net HitMode (1 -> 2 -> 3 -> 4) setiap 0.30 detik jika belum ada damage masuk; kunci begitu kena!
+    if forceFallback and (not State.OverheadM1Mode) and (now - State.LastHitModeSwapAt) >= 0.30 then
         State.LastHitModeSwapAt = now
         State.ConfirmedHitMode = nil
-        State.HitMode = (State.HitMode == 1) and 2 or 1
+        State.HitMode = (State.HitMode % 4) + 1
     elseif State.ConfirmedHitMode then
         State.HitMode = State.ConfirmedHitMode
     end
@@ -2482,28 +2639,38 @@ function Core.FireAttackOnce(char, root, weapon, forceFallback)
     local regAtk, regHit = Core.ResolveNetAttackRemotes()
 
     if Config.FastAttack and regAtk and regHit then
-        pcall(function()
-            local hits = Core.GetBladeHits(root, math.min(Config.HoverHeight + 45, Config.MaxHitRadius), State.CurrentMob)
-            if #hits > 0 then
-                for _, entry in ipairs(hits) do State.EngagedMobs[entry[1]] = true end
-                local primaryPart = hits[1][2]
-                local others = {}
-                for i = 1, #hits do
-                    table.insert(others, hits[i])
-                end
-                regAtk:FireServer(0)
-                if State.HitMode == 2 then
+        local mode = State.HitMode
+        local preferLimb = (mode == 4)
+        local hits = Core.GetBladeHits(root, math.min(Config.HoverHeight + 45, Config.MaxHitRadius), State.CurrentMob, preferLimb)
+        if #hits > 0 then
+            for _, entry in ipairs(hits) do State.EngagedMobs[entry[1]] = true end
+            local primaryPart = hits[1][2]
+            local extraTargets = {}
+            for i = 2, #hits do
+                table.insert(extraTargets, hits[i])
+            end
+            pcall(function()
+                if mode == 1 then
+                    regAtk:FireServer(0)
+                    regHit:FireServer(primaryPart, extraTargets)
+                elseif mode == 2 then
+                    regAtk:FireServer(0)
+                    regHit:FireServer(primaryPart, hits)
+                elseif mode == 3 then
                     local sid = Core.MakeAttackSessionId()
-                    regHit:FireServer(primaryPart, others, nil, sid)
+                    regAtk:FireServer(0.4)
+                    regHit:FireServer(primaryPart, hits, nil, sid)
                 else
-                    regHit:FireServer(primaryPart, others)
+                    regAtk:FireServer(0)
+                    regHit:FireServer(primaryPart, hits)
                 end
                 hitFired = true
-            end
-        end)
+            end)
+        end
     end
 
-    if Config.FastAttack then
+    -- Eksklusif fallback CombatController (HANYA jalan jika Net belum menembak atau OverheadM1Mode aktif -> anti bentrok!)
+    if Config.FastAttack and ((not hitFired) or State.OverheadM1Mode) then
         local cf = Core.GetCombatController()
         local ac = cf and cf.activeController
         if ac and ac.blades and #ac.blades > 0 then
@@ -2512,22 +2679,23 @@ function Core.FireAttackOnce(char, root, weapon, forceFallback)
                 ac.hitboxMagnitude = math.min(Config.HoverHeight + 45, Config.MaxHitRadius)
                 if typeof(ac.attack) == "function" then
                     ac:attack()
+                    hitFired = true
                 end
             end)
         end
     end
 
-    -- Cadangan M1 asli (tetap jaga posisi aman di atas mob)
-    if (not hitFired) or forceFallback or ((now - State.LastM1BackupAt) >= Config.M1BackupInterval) then
+    -- Real M1 Swing (selalu aktif saat OverheadM1Mode, forceFallback, atau interval M1Backup)
+    local didM1 = false
+    if State.OverheadM1Mode or (not hitFired) or forceFallback or ((now - State.LastM1BackupAt) >= Config.M1BackupInterval) then
         State.LastM1BackupAt = now
-        if weapon and weapon.Parent == char then pcall(function() weapon:Activate() end) end
-        if (now - State.LastVUClickAt) >= 0.15 then
-            State.LastVUClickAt = now
-            pcall(function()
-                VU:CaptureController()
-                VU:ClickButton1(Vector2.zero)
-            end)
-        end
+        Core.SendRealM1Click(char, root, weapon, State.CurrentMob)
+        didM1 = true
+    end
+
+    -- Hanya konsumsi cooldown serangan jika benar-benar ada paket/ayunan yang dikirim!
+    if hitFired or didM1 then
+        State.LastAttackAt = now
     end
 end
 
@@ -2561,6 +2729,9 @@ function Core.FightSingleTarget(targetName, waitCF, allowBring, statusPrefix, ch
     local mobRoot = mob:FindFirstChild("HumanoidRootPart")
     local mobHum = mob:FindFirstChildOfClass("Humanoid")
     if not mobRoot or not mobHum or mobHum.Health <= 0 then
+        if State.TargetTrack.mob == mob and State.TargetTrack.lastHp > 0 then
+            Core.ConfirmDamageHit(root.Position)
+        end
         State.CurrentMob = nil
         Core.ClearCombatLock()
         Core.ResetTargetTrack(nil, 0)
@@ -2571,21 +2742,26 @@ function Core.FightSingleTarget(targetName, waitCF, allowBring, statusPrefix, ch
     if State.TargetTrack.mob ~= mob then
         Core.ResetTargetTrack(mob, mobHum.Health)
     elseif mobHum.Health < State.TargetTrack.lastHp then
-        local nowT = os.clock()
         State.TargetTrack.lastHp = mobHum.Health
-        State.TargetTrack.lastDamageAt = nowT
-        State.TargetTrack.lastRealDamageAt = nowT
-        State.TargetTrack.resyncTried = false
-        State.ConfirmedHitMode = State.HitMode
-        Core.MarkProgress(root.Position)
+        Core.ConfirmDamageHit(root.Position)
     end
 
-    local activeHover = math.max(Config.HoverHeight, Config.HoverMin)
+    local preNoDmg = os.clock() - State.TargetTrack.lastDamageAt
+    if (not State.NetHitConfirmed) and preNoDmg >= 1.2 then
+        State.OverheadM1Mode = true
+        if preNoDmg >= 2.4 and not State.ConfirmedStrikeHeight then
+            State.StrikeHeight = Config.OverheadM1Low
+        end
+    end
+
+    local activeHover = State.OverheadM1Mode and (State.StrikeHeight or Config.OverheadM1High) or math.max(Config.HoverHeight, Config.HoverMin)
     local mobPos = mobRoot.Position
     local extraY = math.max(0, (mobRoot.Size.Y - 2) * 0.5)
     local stableAnchor = (State.CombatLockMob == mob and State.BringAnchorPos and Core.IsNetworkOwnerSafe(mobRoot) and (mobPos - State.BringAnchorPos).Magnitude <= 14)
         and State.BringAnchorPos or mobPos
-    local hoverPos = Vector3.new(stableAnchor.X, stableAnchor.Y + activeHover + extraY, stableAnchor.Z)
+    local hoverPos = State.OverheadM1Mode
+        and Vector3.new(stableAnchor.X, stableAnchor.Y + activeHover + extraY, stableAnchor.Z + 1.8)
+        or Vector3.new(stableAnchor.X, stableAnchor.Y + activeHover + extraY, stableAnchor.Z)
 
     if (root.Position - hoverPos).Magnitude > 26 then
         local reachedViaCancel = false
@@ -2641,7 +2817,8 @@ function Core.FightSingleTarget(targetName, waitCF, allowBring, statusPrefix, ch
         State.BringAnchorPos = nil
     end
 
-    UI.SetStatus(weapon and string.format("%s%s (HP %d)", statusPrefix, targetName, math.floor(mobHum.Health)) or ("Equip " .. Config.WeaponType .. "!"))
+    local hitTag = State.OverheadM1Mode and "M1" or ("N" .. tostring(State.HitMode))
+    UI.SetStatus(weapon and string.format("%s%s (HP %d) [%s]", statusPrefix, targetName, math.floor(mobHum.Health), hitTag) or ("Equip " .. Config.WeaponType .. "!"))
     return true
 end
 
@@ -3617,6 +3794,9 @@ function Core.FarmStageMobs(stage, level, char, hum, root)
     local mobRoot = mob:FindFirstChild("HumanoidRootPart")
     local mobHum = mob:FindFirstChildOfClass("Humanoid")
     if not mobRoot or not mobHum or mobHum.Health <= 0 then
+        if State.TargetTrack.mob == mob and State.TargetTrack.lastHp > 0 then
+            Core.ConfirmDamageHit(root.Position)
+        end
         State.CurrentMob = nil; Core.ClearCombatLock(); Core.ResetTargetTrack(nil, 0)
         return
     end
@@ -3624,21 +3804,26 @@ function Core.FarmStageMobs(stage, level, char, hum, root)
     if State.TargetTrack.mob ~= mob then
         Core.ResetTargetTrack(mob, mobHum.Health)
     elseif mobHum.Health < State.TargetTrack.lastHp then
-        local nowT = os.clock()
         State.TargetTrack.lastHp = mobHum.Health
-        State.TargetTrack.lastDamageAt = nowT
-        State.TargetTrack.lastRealDamageAt = nowT
-        State.TargetTrack.resyncTried = false
-        State.ConfirmedHitMode = State.HitMode
-        Core.MarkProgress(root.Position)
+        Core.ConfirmDamageHit(root.Position)
     end
 
-    local activeHover = math.max(Config.HoverHeight, Config.HoverMin)
+    local preNoDmg = os.clock() - State.TargetTrack.lastDamageAt
+    if (not State.NetHitConfirmed) and preNoDmg >= 1.2 then
+        State.OverheadM1Mode = true
+        if preNoDmg >= 2.4 and not State.ConfirmedStrikeHeight then
+            State.StrikeHeight = Config.OverheadM1Low
+        end
+    end
+
+    local activeHover = State.OverheadM1Mode and (State.StrikeHeight or Config.OverheadM1High) or math.max(Config.HoverHeight, Config.HoverMin)
     local mobPos = mobRoot.Position
     local extraY = math.max(0, (mobRoot.Size.Y - 2) * 0.5)
     local stableAnchor = (State.CombatLockMob == mob and State.BringAnchorPos and Core.IsNetworkOwnerSafe(mobRoot) and (mobPos - State.BringAnchorPos).Magnitude <= 14)
         and State.BringAnchorPos or mobPos
-    local hoverPos = Vector3.new(stableAnchor.X, stableAnchor.Y + activeHover + extraY, stableAnchor.Z)
+    local hoverPos = State.OverheadM1Mode
+        and Vector3.new(stableAnchor.X, stableAnchor.Y + activeHover + extraY, stableAnchor.Z + 1.8)
+        or Vector3.new(stableAnchor.X, stableAnchor.Y + activeHover + extraY, stableAnchor.Z)
 
     if (root.Position - hoverPos).Magnitude > 26 then
         local reachedViaCancel = false
@@ -3694,7 +3879,8 @@ function Core.FarmStageMobs(stage, level, char, hum, root)
         State.BringAnchorPos = nil
     end
 
-    UI.SetStatus(weapon and string.format("Kill %s (HP %d)", stage[3], math.floor(mobHum.Health)) or ("Equip " .. Config.WeaponType .. "!"))
+    local hitTag = State.OverheadM1Mode and "M1" or ("N" .. tostring(State.HitMode))
+    UI.SetStatus(weapon and string.format("Kill %s (HP %d) [%s]", stage[3], math.floor(mobHum.Health), hitTag) or ("Equip " .. Config.WeaponType .. "!"))
 end
 
 function Core.Step()
@@ -3717,6 +3903,10 @@ function Core.Step()
     if State.ForceUnstuckRequested then
         State.ForceUnstuckRequested = false
         State.ConfirmedHitMode = nil
+        State.NetHitConfirmed = false
+        State.OverheadM1Mode = false
+        State.ConfirmedStrikeHeight = nil
+        State.StrikeHeight = Config.OverheadM1High
         State.HitMode = 1
         Core.PerformUnstuck(true)
         return
@@ -4013,6 +4203,9 @@ task.spawn(function()
                 local mobRoot = mob and mob.Parent and mob:FindFirstChild("HumanoidRootPart") or nil
 
                 if (not mobHum or not mobRoot or mobHum.Health <= 0) and State.BringTargetName then
+                    if mob and State.TargetTrack.mob == mob and State.TargetTrack.lastHp > 0 then
+                        Core.ConfirmDamageHit(root.Position)
+                    end
                     local nextMob = Core.FindNextMobInPile(State.BringTargetName, root, 36)
                     if nextMob then
                         State.CurrentMob = nextMob
@@ -4028,7 +4221,7 @@ task.spawn(function()
                 if mob and mobHum and mobRoot and mobHum.Health > 0 then
                     if (root.Position - mobRoot.Position).Magnitude <= math.min(Config.HoverHeight + 42, Config.MaxHitRadius) then
                         local weapon = Core.EquipWeapon(char, hum)
-                        local needFallback = (State.TargetTrack.mob == mob) and ((os.clock() - State.TargetTrack.lastDamageAt) >= 0.55)
+                        local needFallback = (State.TargetTrack.mob == mob) and ((os.clock() - State.TargetTrack.lastDamageAt) >= 0.35)
                         Core.FireAttackOnce(char, root, weapon, needFallback)
                     end
                 end
@@ -4065,6 +4258,10 @@ function UI.SetRunning(on)
         State.BusyKeyInteract = false
         State.ForceUnstuckRequested = false
         State.ConfirmedHitMode = nil
+        State.NetHitConfirmed = false
+        State.OverheadM1Mode = false
+        State.ConfirmedStrikeHeight = nil
+        State.StrikeHeight = Config.OverheadM1High
         State.HitMode = 1
         State.LastStreamAt = 0
         State.LastStreamPos = nil
@@ -4085,6 +4282,10 @@ function UI.BindEvents()
 
     UI.WeaponBtn.MouseButton1Click:Connect(function()
         Config.WeaponType = (Config.WeaponType == "Melee") and "Sword" or "Melee"
+        State.ConfirmedHitMode = nil
+        State.NetHitConfirmed = false
+        State.ConfirmedStrikeHeight = nil
+        State.StrikeHeight = Config.OverheadM1High
         UI.WeaponBtn.Text = "Wep: " .. Config.WeaponType
         Core.SaveConfig()
         local char, hum = Core.GetCharacter()
@@ -4246,7 +4447,7 @@ if State.CurrentSea == 0 then
     end
 end
 
-UI.TitleLabel.Text = "Tine Hub v22.2 (" .. UI.GetSeaBadgeText() .. ")"
+UI.TitleLabel.Text = "Tine Hub v22.3 (" .. UI.GetSeaBadgeText() .. ")"
 UI.RefreshSwitchButtons()
 
 if State.CurrentSea == 0 then
@@ -4322,4 +4523,4 @@ task.spawn(function()
     end
 end)
 
-print(string.format("[TineHub] Auto Farm v22.2 Audited loaded (Sea %d | PlaceId %d | %s)", State.CurrentSea, game.PlaceId, Config.WeaponType))
+print(string.format("[TineHub] Auto Farm v22.3 Zero-Miss loaded (Sea %d | PlaceId %d | %s)", State.CurrentSea, game.PlaceId, Config.WeaponType))
