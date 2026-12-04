@@ -3,7 +3,7 @@
     Single File | Compact & Upload-Safe | < 25 Top-Level Locals | Pure ASCII | Force-Clean Old UI
     Global Anti-Stuck Watchdog (Lift + Speed Adapt + Safe Auto-Respawn) + Manual Unstuck Button
     Zero-Jitter TweenService + 60 FPS Smooth Combat-Lock | Multi-Layer FastAttack + M1 Backup
-    Weapon (Melee/Sword) | Auto Stats (Melee/Sword/OFF) | Network-Owner BringMob | Auto Haki
+    Weapon (Melee/Sword/Fruit) | Auto Stats (Melee/Sword/Fruit/OFF) | Network-Owner BringMob | Auto Haki
     100% Pure Tween (Zero Portal Deadlock) | Skyland & Lv450 Mole Fix | Auto Sea 2 & Sea 3 Quest | Redeem Codes
 
     COORDINATE / BUILD NOTE:
@@ -59,8 +59,8 @@ local Config = {
     MaxLevel = { Sea1 = 700, Sea2 = 1500, Sea3 = 2800 },
 
     Team = "Pirates",
-    WeaponType = "Melee",      -- "Melee" / "Sword"
-    AutoStatsMode = "Melee",   -- "Melee" / "Sword" / "OFF"
+    WeaponType = "Melee",      -- "Melee" / "Sword" / "Fruit"
+    AutoStatsMode = "Melee",   -- "Melee" / "Sword" / "Fruit" / "OFF"
     MaxStatLevel = 2800,
 
     TweenSpeed = 275,          -- Fast Cruise Tween anti-rubberband (auto-turun ke 185 jika lag)
@@ -1284,7 +1284,8 @@ function Core.ProcessAutoStats()
     if os.clock() < State.NextStatAt then return end
     State.NextStatAt = os.clock() + Config.StatInterval
 
-    local statTarget = Config.AutoStatsMode
+    -- UI label "Fruit" maps to the game stat key "Demon Fruit".
+    local statTarget = (Config.AutoStatsMode == "Fruit") and "Demon Fruit" or Config.AutoStatsMode
     local data = LP:FindFirstChild("Data")
     if not data then return end
     local pointsObj = data:FindFirstChild("Points")
@@ -2355,6 +2356,9 @@ function Core.ToolMatchesCategory(tool, category)
     local tip = tool.ToolTip or ""
     if tip == category then return true end
     if tool:GetAttribute("WeaponType") == category then return true end
+    if category == "Fruit" and (tip == "Blox Fruit" or tip == "Fruit" or tool:GetAttribute("WeaponType") == "Blox Fruit") then
+        return true
+    end
     if category == "Melee" and (tip == "Fighting Style" or KnownMeleeNames[string.lower(tool.Name)]) then
         return true
     end
@@ -3740,7 +3744,13 @@ function UI.BindEvents()
     UI.HeightPlusBtn.MouseButton1Click:Connect(function() UI.SetHoverHeight(Config.HoverHeight + Config.HoverStep) end)
 
     UI.WeaponBtn.MouseButton1Click:Connect(function()
-        Config.WeaponType = (Config.WeaponType == "Melee") and "Sword" or "Melee"
+        if Config.WeaponType == "Melee" then
+            Config.WeaponType = "Sword"
+        elseif Config.WeaponType == "Sword" then
+            Config.WeaponType = "Fruit"
+        else
+            Config.WeaponType = "Melee"
+        end
         UI.WeaponBtn.Text = "Wep: " .. Config.WeaponType
         State.LockedAttackVariant = nil
         State.AttackVariant = 1
@@ -3752,7 +3762,8 @@ function UI.BindEvents()
 
     UI.StatsBtn.MouseButton1Click:Connect(function()
         if Config.AutoStatsMode == "Melee" then Config.AutoStatsMode = "Sword"
-        elseif Config.AutoStatsMode == "Sword" then Config.AutoStatsMode = "OFF"
+        elseif Config.AutoStatsMode == "Sword" then Config.AutoStatsMode = "Fruit"
+        elseif Config.AutoStatsMode == "Fruit" then Config.AutoStatsMode = "OFF"
         else Config.AutoStatsMode = "Melee" end
         UI.StatsBtn.Text = "Stat: " .. Config.AutoStatsMode
         State.NextStatAt = 0
