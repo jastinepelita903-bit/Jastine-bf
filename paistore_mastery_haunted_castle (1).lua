@@ -59,6 +59,8 @@ local Config = {
     GunSkillKeys = { Z = true, X = true },   -- skill gun yang dipakai (jika dicentang di UI)
     GunSkillGap = 0.45,            -- jeda antar skill gun
 
+    AutoHaki = true,               -- nyalakan Buso Haki otomatis (saat start & setelah respawn)
+
     MeleeFirst = true,             -- pukul pakai Melee dulu, ganti ke Gun/Buah saat HP mob <= FinishPct
     FinishPct = 20,
     FinishMin = 5,
@@ -72,7 +74,8 @@ local Config = {
     TweenSpeed = 280,
 
     BringMob = true,
-    BringRadius = 90,
+    BringRadius = 150,             -- mob dalam radius ini dari target ikut ditarik
+    BringNearRadius = 50,          -- mob sedekat ini SELALU ditarik (posisi server tetap dalam jangkauan hit)
     StopAtMastery = true,
     MasteryCap = 600,
     SearchRadius = 700,            -- radius cari mob dari titik farm (jika titik farm di-set)
@@ -111,6 +114,7 @@ local State = {
     NextSimAt = 0,
     BringCount = 0,
     Kills = 0,
+    NextHakiAt = 0,
     Tween = nil,
     BV = nil,
     NoclipParts = {},
@@ -119,6 +123,13 @@ local State = {
     ShootRemote = nil,
     NextShootResolve = 0,
     FinishMob = nil,
+    BringOrig = setmetatable({}, { __mode = "k" }),
+    NoBring = setmetatable({}, { __mode = "k" }),
+    BringFarOk = true,
+    PhantomRecoveries = 0,
+    BringSeen = 0,
+    BringMoved = 0,
+    BringOwned = 0,
     LastMeleeAt = 0,
     LastSwingAt = 0,
     ComboStep = 0,
@@ -178,8 +189,9 @@ function Core.IsOwner(part)
     if okRoot and typeof(asm) == "Instance" and asm:IsA("BasePart") then target = asm end
     if typeof(isnetworkowner) == "function" then
         local ok, owned = pcall(isnetworkowner, target)
-        if ok then return owned == true end
+        if ok and owned == true then return true end
     end
+    -- cadangan: ReceiveAge == 0 berarti part disimulasikan client lokal
     local okAge, age = pcall(function() return target.ReceiveAge end)
     if okAge and typeof(age) == "number" then return age == 0 end
     return false
@@ -520,25 +532,126 @@ function Core.MeleeHit(root, tool, mob, mobRoot)
     end
 end
 
--- Tarik mob lain (hanya yang dimiliki client => tidak jadi phantom) ke posisi target agar kena AOE/tembakan
-function Core.Bring(target, targetRoot)
-    local enemies = workspace:FindFirstChild("Enemies")
-    if not enemies then return end
-    local count = 0
-    for _, mob in ipairs(enemies:GetChildren()) do
-        if mob ~= target and Core.NameOk(mob) then
-            local h = mob:FindFirstChildOfClass("Humanoid")
+-- Kembalikan mob "phantom" (digeser di layar client tapi posisi server tetap) ke posisi aslinya
+function Core.RestoreOrig(mob)
+    local orig = State.BringOrig[mob]
+    if not orig then return end
+    State.BringOrig[mob] = nil
+    local r = Core.GetMobRoot(mob)
+    if r then
+        pcall(function()
+            r.CFrame = orig
+            r.AssemblyLinearVelocity = Vector3.zero
+        end)
+    end
+end
+
+function Core.RestoreAllOrig(exceptMob)
+    for mob in pairs(State.BringOrig) do
+        if mob ~= exceptMob and mob.Parent then
             local r = Core.GetMobRoot(mob)
-            if h and r and h.Health > 0 and (r.Position - targetRoot.Position).Magnitude <= Config.BringRadius and Core.IsOwner(r) then
-                pcall(function()
-                    r.CFrame = CFrame.new(targetRoot.Position + Vector3.new(math.random(-4, 4), 0, math.random(-4, 4)))
-                    r.AssemblyLinearVelocity = Vector3.zero
-                end)
-                count = count + 1
+            if r and Core.IsOwner(r) then
+                State.BringOrig[mob] = nil
+            else
+                Core.RestoreOrig(mob)
+                State.NoBring[mob] = os.clock() + 3
             end
         end
     end
-    State.BringCount = count
+end
+
+-- Tarik mob lain ke posisi target (target utama TIDAK digeser agar posisi servernya tidak desync).
+-- Mob milik client (atau dekat target) selalu ditarik; mob jauh yang kepemilikannya tak terbukti ditarik selama
+-- server belum menolak (BringFarOk). Dipanggil tiap frame dari Heartbeat supaya mob tidak sempat jalan balik.
+function Core.Bring(target, targetRoot)
+    local enemies = workspace:FindFirstChild("Enemies")
+    if not enemies then return end
+    local anchor = CFrame.new(targetRoot.Position)
+    local seen, moved, owned = 0, 0, 0
+    local now = os.clock()
+
+    -- tahan target utama di tempat (tanpa teleport)
+    local th = target:FindFirstChildOfClass("Humanoid")
+    pcall(function()
+        if th and (th.WalkSpeed ~= 0 or th.JumpPower ~= 0) then th.WalkSpeed = 0; th.JumpPower = 0 end
+        targetRoot.CanCollide = false
+        targetRoot.AssemblyLinearVelocity = Vector3.zero
+        targetRoot.AssemblyAngularVelocity = Vector3.zero
+    end)
+
+    for _, mob in ipairs(enemies:GetChildren()) do
+        if mob ~= target and Core.NameOk(mob) and not Core.IsBlacklisted(mob) then
+            local exp = State.NoBring[mob]
+            if exp and now >= exp then State.NoBring[mob] = nil; exp = nil end
+            local h = mob:FindFirstChildOfClass("Humanoid")
+            local r = Core.GetMobRoot(mob)
+            if (not exp) and h and r and h.Health > 0 then
+                local dist = (r.Position - targetRoot.Position).Magnitude
+                if dist <= Config.BringRadius then
+                    seen = seen + 1
+                    local strict = Core.IsOwner(r)
+                    if strict then
+                        owned = owned + 1
+                        State.BringOrig[mob] = nil
+                    end
+                    if strict or dist <= Config.BringNearRadius or State.BringFarOk then
+                        moved = moved + 1
+                        pcall(function()
+                            if dist > 3 then
+                                if (not strict) and not State.BringOrig[mob] then State.BringOrig[mob] = r.CFrame end
+                                r.CFrame = anchor
+                            end
+                            r.CanCollide = false
+                            for _, pn in ipairs({ "Head", "Torso", "UpperTorso", "LowerTorso" }) do
+                                local pt = mob:FindFirstChild(pn)
+                                if pt and pt:IsA("BasePart") and pt.CanCollide then pt.CanCollide = false end
+                            end
+                            r.AssemblyLinearVelocity = Vector3.zero
+                            r.AssemblyAngularVelocity = Vector3.zero
+                            if h.WalkSpeed ~= 0 or h.JumpPower ~= 0 then h.WalkSpeed = 0; h.JumpPower = 0 end
+                        end)
+                    end
+                end
+            end
+        end
+    end
+    State.BringSeen, State.BringMoved, State.BringOwned = seen, moved, owned
+end
+
+-- Target tanpa damage >= 0.8 detik padahal hasil tarikan (bukan milik client) = phantom -> kembalikan ke posisi asli.
+-- Setelah 2x, anggap server menolak tarikan jauh: batasi tarikan ke mob dekat saja.
+function Core.TryRecoverPhantom(mob, mobRoot, noDmg)
+    if noDmg < 0.8 or not State.BringOrig[mob] then return false end
+    if Core.IsOwner(mobRoot) then
+        State.BringOrig[mob] = nil
+        return false
+    end
+    Core.RestoreOrig(mob)
+    State.NoBring[mob] = os.clock() + 12
+    State.PhantomRecoveries = State.PhantomRecoveries + 1
+    if State.BringFarOk and State.PhantomRecoveries >= 2 then
+        State.BringFarOk = false
+        Core.RestoreAllOrig(mob)
+        warn("[PaiStore] Server menolak tarikan jauh (mob phantom). Bring dibatasi ke mob dalam radius " .. tostring(Config.BringNearRadius) .. " studs.")
+    end
+    State.LastDmgAt = os.clock()
+    Core.SetStatus("Recover posisi mob...")
+    return true
+end
+
+-- ================= AUTO HAKI =================
+
+-- "Buso" itu toggle: hanya dipanggil kalau Haki BELUM aktif, supaya tidak malah mematikannya
+function Core.EnsureHaki(char)
+    if not Config.AutoHaki or char:FindFirstChild("HasBuso") then return end
+    local now = os.clock()
+    if now < State.NextHakiAt then return end
+    State.NextHakiAt = now + 3
+    task.spawn(function()
+        pcall(function()
+            RS:WaitForChild("Remotes", 5):WaitForChild("CommF_", 5):InvokeServer("Buso")
+        end)
+    end)
 end
 
 -- ================= TARGETING & MAIN LOOP =================
@@ -596,6 +709,8 @@ function Core.Step(token)
         task.wait(0.5)
         return
     end
+
+    Core.EnsureHaki(char)
 
     local now = os.clock()
     if now >= State.NextSimAt then State.NextSimAt = now + 5; Core.BoostSim() end
@@ -663,6 +778,7 @@ function Core.Step(token)
         State.LastHp = mobHum.Health
         State.LastDmgAt = now
     end
+    if Core.TryRecoverPhantom(mob, mobRoot, now - State.LastDmgAt) then return end
     if (now - State.LastDmgAt) > Config.StuckTime then
         State.Blacklist[mob] = now + Config.BlacklistTime
         State.Target = nil
@@ -712,11 +828,6 @@ function Core.Step(token)
         return
     end
 
-    if Config.BringMob and now >= State.NextBringAt then
-        State.NextBringAt = now + 0.35
-        Core.Bring(mob, mobRoot)
-    end
-
     local phase
     if useMelee then
         phase = "MELEE"
@@ -730,8 +841,11 @@ function Core.Step(token)
         Core.PressSkill(mobRoot, nil, Config.SkillGap)
     end
 
-    Core.SetStatus(string.format("[%s] %s (%d%%) | Bring %d", phase, mob.Name, math.floor(pct), State.BringCount))
-    if UI.FooterLabel then UI.FooterLabel.Text = string.format("PaiStore.id | Kills: %d", State.Kills) end
+    Core.SetStatus(string.format("[%s] %s (%d%%) | Bring %d", phase, mob.Name, math.floor(pct), State.BringMoved))
+    if UI.FooterLabel then
+        UI.FooterLabel.Text = string.format("PaiStore.id | Kills %d | Br %d/%d own:%d%s", State.Kills,
+            State.BringMoved, State.BringSeen, State.BringOwned, State.BringFarOk and "" or " near")
+    end
 end
 
 function Core.MainLoop(token)
@@ -760,6 +874,17 @@ function Core.EnsureConnections()
             root.CFrame = CFrame.lookAt(pos, mr.Position)
             root.AssemblyLinearVelocity = Vector3.zero
             root.AssemblyAngularVelocity = Vector3.zero
+        end)
+    end
+    if not Conn.Bring then
+        Conn.Bring = RunService.Heartbeat:Connect(function()
+            if not State.Running or not Config.BringMob or not State.Locked then return end
+            local mob = State.Target
+            if not mob or not mob.Parent then return end
+            local mr = Core.GetMobRoot(mob)
+            local h = mob:FindFirstChildOfClass("Humanoid")
+            if not mr or not h or h.Health <= 0 then return end
+            Core.Bring(mob, mr)
         end)
     end
     if not Conn.Noclip then
@@ -803,6 +928,9 @@ function Core.Start()
     State.TargetRef = nil
     State.Locked = false
     State.NextSimAt = 0
+    State.NextHakiAt = 0
+    State.BringFarOk = true
+    State.PhantomRecoveries = 0
     Core.EnsureConnections()
     Core.SetStatus("Mulai...")
     UI.Sync()
@@ -817,6 +945,7 @@ function Core.Stop(msg)
     if State.Tween then pcall(function() State.Tween:Cancel() end); State.Tween = nil end
     Core.DisableStabilizer()
     Core.RestoreCollision()
+    pcall(function() Core.RestoreAllOrig(nil) end)
     pcall(function() RunService:UnbindFromRenderStep("PaiStoreAim") end)
     State.AimBound = false
     Core.SetStatus(msg or "Berhenti")
