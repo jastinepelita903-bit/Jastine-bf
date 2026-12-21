@@ -67,7 +67,9 @@ local Config = {
     TweenSpeed = 280,
 
     BringMob = true,
-    BringRadius = 150,             -- mob dalam radius ini dari target ikut ditarik
+    BringCount = 4,                -- jumlah mob yang dikumpulkan sebelum dipukul
+    GatherCooldown = 8,            -- jeda minimal antar jemput (detik)
+    BringRadius = 250,             -- mob dalam radius ini dari target ikut ditarik
     BringNearRadius = 50,          -- mob sedekat ini SELALU ditarik (posisi server tetap dalam jangkauan hit)
     StopAtMastery = true,
     MasteryCap = 600,
@@ -75,7 +77,7 @@ local Config = {
     StuckTime = 10,                -- mob tanpa kena damage selama ini -> di-skip sementara
     StuckTimeFruit = 25,           -- mode Buah (fase finish): skill punya cooldown, jadi batas stuck lebih longgar
     BlacklistTime = 20,
-    PhantomAfter = 0.8,            -- target hasil tarikan tanpa damage selama ini = phantom -> kembalikan posisinya
+    PhantomAfter = 2.0,            -- target hasil tarikan tanpa damage selama ini = phantom -> kembalikan posisinya
     PhantomAfterFruit = 3.5,       -- sama, tapi fase Buah (cooldown skill bukan tanda phantom)
 
     ToolName = nil,                -- nama Gun / Buah yang dilatih (nil = otomatis: yang pertama ketemu di inventory)
@@ -103,6 +105,7 @@ local Config = {
 local State = {
     Running = false,
     Traveling = false,
+    NextGatherAt = 0,
     NextHakiAt = 0,
     Token = 0,
     Locked = false,
@@ -765,7 +768,7 @@ function Core.TryRecoverPhantom(mob, mobRoot, noDmg, after)
     Core.RestoreOrig(mob)
     State.NoBring[mob] = os.clock() + 12
     State.PhantomRecoveries = State.PhantomRecoveries + 1
-    if State.BringFarOk and State.PhantomRecoveries >= 2 then
+    if State.BringFarOk and State.PhantomRecoveries >= 5 then
         State.BringFarOk = false
         Core.RestoreAllOrig(mob)
         warn("[PaiStore] Server menolak tarikan jauh (mob phantom). Bring dibatasi ke mob dalam radius " .. tostring(Config.BringNearRadius) .. " studs.")
@@ -819,6 +822,55 @@ function Core.UpdateMasteryText(tool)
     end
     local m = Core.ReadMastery(tool)
     UI.MasteryLabel.Text = string.format("%s | Mastery: %s/%d", tool.Name, m and tostring(m) or "?", Config.MasteryCap)
+end
+
+-- Jemput mob satu per satu (didekati dulu supaya jadi milik client), lalu taruh di posisi target utama.
+function Core.Gather(main)
+    local enemies = workspace:FindFirstChild("Enemies")
+    local mainRoot = Core.GetMobRoot(main)
+    if not enemies or not mainRoot then return false end
+    local anchor = mainRoot.Position
+    local near, far = 1, {}
+    for _, m in ipairs(enemies:GetChildren()) do
+        local h = m:FindFirstChildOfClass("Humanoid")
+        local r = Core.GetMobRoot(m)
+        if m ~= main and h and r and h.Health > 0 and Core.NameOk(m) and not Core.IsBlacklisted(m) then
+            local d = (r.Position - anchor).Magnitude
+            if d <= 15 then
+                near = near + 1
+            elseif d <= Config.BringRadius then
+                far[#far + 1] = { m = m, d = d }
+            end
+        end
+    end
+    local need = math.min(Config.BringCount - near, #far)
+    if need <= 0 then return false end
+    table.sort(far, function(a, b) return a.d < b.d end)
+
+    local token = State.Token
+    for i = 1, need do
+        if not State.Running or State.Token ~= token then break end
+        local m = far[i].m
+        local r = m.Parent and Core.GetMobRoot(m)
+        if r then
+            Core.Travel(r.Position + Vector3.new(0, 12, 0), "Jemput " .. m.Name .. " " .. (near + i) .. "/" .. (near + need))
+            local t0 = os.clock()
+            repeat task.wait(0.1) until os.clock() - t0 > 0.8 or (os.clock() - t0 > 0.3 and Core.IsOwner(r))
+            if State.Running and State.Token == token and r.Parent then
+                if Core.IsOwner(r) then State.BringOrig[m] = nil else State.BringOrig[m] = r.CFrame end
+                State.NoBring[m] = nil
+                pcall(function()
+                    r.CanCollide = false
+                    r.CFrame = CFrame.new(anchor)
+                    r.AssemblyLinearVelocity = Vector3.zero
+                    local h = m:FindFirstChildOfClass("Humanoid")
+                    if h then h.WalkSpeed = 0; h.JumpPower = 0 end
+                end)
+            end
+        end
+    end
+    State.BringFarOk = true
+    return true
 end
 
 function Core.Step(token)
@@ -938,6 +990,17 @@ function Core.Step(token)
         return
     end
     State.Locked = true
+
+    -- kumpulkan dulu sampai BringCount mob, baru dipukul
+    if Config.BringMob and pct > Config.FinishPct and State.FinishMob ~= mob and now >= State.NextGatherAt then
+        State.NextGatherAt = now + Config.GatherCooldown
+        State.Locked = false
+        State.AtkPhase = nil
+        if Core.Gather(mob) then
+            State.LastDmgAt = os.clock()            return
+        end
+        State.Locked = true
+    end
 
     -- lacak damage: mob yang tidak kena damage terlalu lama di-skip sementara.
     -- Fase Buah: skill punya cooldown, jeda tanpa damage itu wajar => batas phantom/stuck lebih longgar
@@ -1086,6 +1149,7 @@ function Core.Start()
     State.NextSimAt = 0
     State.BringFarOk = true
     State.PhantomRecoveries = 0
+    State.NextGatherAt = 0
     Core.EnsureConnections()
     Core.SetStatus("Mulai...")
     UI.Sync()
