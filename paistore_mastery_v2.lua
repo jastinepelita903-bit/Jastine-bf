@@ -1,19 +1,6 @@
 --[[
-    PaiStore.id - HAUNTED CASTLE MASTERY FARM (Gun + Fruit) | Blox Fruits Sea 3
-    Single File | Pure ASCII | Delta / Android friendly | UI: PaiStore.id
-    Farm mastery Gun atau Buah (Blox Fruit) di mob Haunted Castle: Reborn Skeleton, Living Zombie, Demonic Soul, Posessed Mummy
-    Tanpa quest. Alur tiap mob: pukul pakai MELEE dulu sampai HP mob <= 20% (bisa diatur), lalu ganti ke Gun (tembak + skill Z/X)
-    atau Buah (skill Z/X/C/V/F) untuk membunuhnya => damage akhir/mastery masuk ke senjata yang dilatih.
-    Karakter melayang di atas mob, mob ditarik (hanya yang dimiliki client = aman dari phantom).
-    FAST ATTACK (fase Melee): paket hit Net ke semua mob yang terkumpul + swing asli, dikirim tiap frame dari Heartbeat.
-
-    FITUR STAT: tombol "Stat" memilih stat tujuan poin (Melee/Defense/Sword/Gun/Fruit). Tombol "Reset Stat" (tap 2x) terbang ke NPC
-    Plokster (Sea 3: Castle on the Sea), bayar 2.500 Fragment, poin dikembalikan lalu dialokasikan ke stat pilihan. Farm dilanjutkan
-    otomatis setelahnya. Tombol "Senjata" memilih Gun / Buah mana yang dilatih (Auto = yang pertama ketemu).
-
-    CATATAN KOORDINAT:
-    Posisi mob dibaca LIVE dari workspace.Enemies. Titik cadangan (Config.FallbackSpots) hanya perkiraan untuk memancing
-    streaming map. Paling akurat: berdiri di tengah Haunted Castle lalu tekan tombol "Set Titik Farm".
+    PaiStore.id - HAUNTED CASTLE MASTERY FARM v3 | Blox Fruits Sea 3
+    Otomatis: pilih tim, nyalakan Haki, lalu farm. GUI tetap ada (STOP / setelan).
 ]]
 
 if not game:IsLoaded() then game.Loaded:Wait() end
@@ -21,7 +8,6 @@ if not game:IsLoaded() then game.Loaded:Wait() end
 local Players = game:GetService("Players")
 local RS = game:GetService("ReplicatedStorage")
 local VU = game:GetService("VirtualUser")
-local TweenService = game:GetService("TweenService")
 local UIS = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
 local VIM = nil
@@ -53,6 +39,8 @@ end)
 local Config = {
     SeaPlaceIds = { 7449423635, 100117331123089 },   -- Sea 3
 
+    Team = "Pirates",              -- "Pirates" atau "Marines"
+    AutoHaki = true,
     Mode = "Fruit",                -- "Fruit" atau "Gun"
     MobKeywords = { "Reborn Skeleton", "Living Zombie", "Demonic Soul", "Mummy" },
     MobFilter = "ALL",             -- "ALL" atau salah satu keyword di atas
@@ -114,6 +102,8 @@ local Config = {
 
 local State = {
     Running = false,
+    Traveling = false,
+    NextHakiAt = 0,
     Token = 0,
     Locked = false,
     Target = nil,
@@ -132,11 +122,7 @@ local State = {
     AimBound = false,
     NextSimAt = 0,
     Kills = 0,
-    Tween = nil,
     BV = nil,
-    NoclipParts = {},
-    NoclipChar = nil,
-    NoclipAt = 0,
     ShootRemote = nil,
     NextShootResolve = 0,
     FinishMob = nil,
@@ -309,34 +295,46 @@ function Core.RestoreCollision()
     end
 end
 
+-- Terbang per frame (tembus tembok). Kalau tujuan lebih tinggi: naik lurus dulu, baru ke samping.
 function Core.Travel(goalPos, label)
     local token = State.Token
-    for _ = 1, 400 do
-        if not State.Running or State.Token ~= token then return false end
+    local _, _, start = Core.GetChar()
+    if not start then return false end
+    local deadline = os.clock() + (goalPos - start.Position).Magnitude / Config.TweenSpeed * 3 + 10
+    State.Traveling = true
+    local arrived = false
+    while State.Running and State.Token == token and os.clock() < deadline do
+        local dt = RunService.Heartbeat:Wait()
         local _, _, root = Core.GetChar()
-        if not root then return false end
-        local diff = goalPos - root.Position
-        local dist = diff.Magnitude
-        if dist <= 10 then return true end
-        local step = math.min(dist, 700)
-        local nextPos = root.Position + diff.Unit * step
-        local dur = math.max(step / Config.TweenSpeed, 0.05)
-        Core.SetStatus(string.format("%s (%d studs)", label, math.floor(dist)))
+        if not root then break end
+        local pos = root.Position
+        local dist = (goalPos - pos).Magnitude
+        if dist <= 10 then arrived = true; break end
+        local aim = goalPos
+        if goalPos.Y - pos.Y > 8 then aim = Vector3.new(pos.X, goalPos.Y, pos.Z) end
+        local diff = aim - pos
+        local step = math.min(diff.Magnitude, Config.TweenSpeed * math.min(dt, 0.1))
         Core.EnableStabilizer(root)
-        local tw = TweenService:Create(root, TweenInfo.new(dur, Enum.EasingStyle.Linear), { CFrame = CFrame.new(nextPos) })
-        State.Tween = tw
-        tw:Play()
-        local t0 = os.clock()
-        while State.Running and State.Token == token and (os.clock() - t0) < (dur + 1.5) do
-            local ps = tw.PlaybackState
-            if ps ~= Enum.PlaybackState.Playing and ps ~= Enum.PlaybackState.Begin and ps ~= Enum.PlaybackState.Delayed then break end
-            task.wait(0.05)
-        end
-        pcall(function() tw:Cancel() end)
-        State.Tween = nil
-        Core.RequestStream(goalPos)
+        root.CFrame = root.CFrame + diff.Unit * step
+        root.AssemblyLinearVelocity = Vector3.zero
+        Core.SetStatus(string.format("%s (%d studs)", label, math.floor(dist)))
     end
-    return false
+    State.Traveling = false
+    Core.RequestStream(goalPos)
+    return arrived
+end
+
+-- Haki (Buso) otomatis. "Buso" bersifat on/off, jadi hanya dipanggil saat belum aktif.
+function Core.AutoHaki()
+    if not Config.AutoHaki then return end
+    local now = os.clock()
+    if now < State.NextHakiAt then return end
+    local char = Core.GetChar()
+    if not char or char:FindFirstChild("HasBuso") then return end
+    local remote = Core.GetCommF()
+    if not remote then return end
+    State.NextHakiAt = now + 3
+    task.spawn(function() pcall(function() remote:InvokeServer("Buso") end) end)
 end
 
 -- ================= TOOL, MASTERY, AIM =================
@@ -844,6 +842,7 @@ function Core.Step(token)
         Core.UpdateMasteryText(mastTool)
     end
     Core.ProcessAutoStats(false)
+    Core.AutoHaki()
     if not mastTool then
         State.Locked = false
         Core.SetStatus((Config.Mode == "Gun") and "Gun tidak ditemukan di inventory!" or "Buah tidak ditemukan di inventory!")
@@ -1049,17 +1048,13 @@ function Core.EnsureConnections()
             if not State.Running then return end
             local char = LP.Character
             if not char then return end
-            local now = os.clock()
-            if State.NoclipChar ~= char or (now - State.NoclipAt) > 3 then
-                State.NoclipChar = char
-                State.NoclipAt = now
-                State.NoclipParts = {}
-                for _, d in ipairs(char:GetDescendants()) do
-                    if d:IsA("BasePart") then State.NoclipParts[#State.NoclipParts + 1] = d end
-                end
+            for _, p in ipairs(char:GetDescendants()) do
+                if p:IsA("BasePart") and p.CanCollide then p.CanCollide = false end
             end
-            for _, p in ipairs(State.NoclipParts) do
-                if p.Parent then p.CanCollide = false end
+            local hum = char:FindFirstChildOfClass("Humanoid")
+            if hum and State.Traveling then
+                hum.Sit = false
+                hum:ChangeState(Enum.HumanoidStateType.StrafingNoPhysics)
             end
         end)
     end
@@ -1099,11 +1094,11 @@ end
 
 function Core.Stop(msg)
     State.Running = false
+    State.Traveling = false
     State.Token = State.Token + 1
     State.Locked = false
     State.Target = nil
     State.AtkPhase = nil
-    if State.Tween then pcall(function() State.Tween:Cancel() end); State.Tween = nil end
     Core.DisableStabilizer()
     Core.RestoreCollision()
     pcall(function() Core.RestoreAllOrig(nil) end)
@@ -1339,7 +1334,6 @@ function Core.RunStatReset()
     State.Locked = false
     State.Target = nil
     State.AtkPhase = nil
-    if State.Tween then pcall(function() State.Tween:Cancel() end); State.Tween = nil end
     pcall(function() Core.RestoreAllOrig(nil) end)
     Core.EnsureConnections()
     UI.Sync()
@@ -1641,7 +1635,9 @@ end
 
 -- ================= BOOT =================
 
+local dead = false
 env.PaiStoreMasteryStop = function()
+    dead = true
     pcall(function() Core.Stop("Dihentikan") end)
     for k, c in pairs(Conn) do
         pcall(function() c:Disconnect() end)
@@ -1655,3 +1651,19 @@ if not Core.IsSea3() then
     Core.SetStatus("Bukan Sea 3! Pindah ke Sea 3 (Haunted Castle) dulu.")
 end
 print(string.format("[PaiStore] Haunted Castle Mastery v2 (Fast Attack + Reset Stat) loaded (PlaceId %d | Sea3: %s)", game.PlaceId, tostring(Core.IsSea3())))
+
+-- ================= AUTO JALAN =================
+
+if Core.IsSea3() then
+    local bootToken = State.Token   -- berubah kalau START/STOP sudah ditekan manual
+    task.spawn(function()
+        local function waiting() return not dead and State.Token == bootToken end
+        while waiting() and not Core.GetChar() do
+            local remote = Core.GetCommF()
+            if remote and not LP.Team then Core.Invoke(remote, 8, "SetTeam", Config.Team) end
+            task.wait(2)
+        end
+        task.wait(3)   -- beri waktu inventory & data termuat
+        if waiting() then Core.Start() end
+    end)
+end
