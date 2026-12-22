@@ -1,5 +1,5 @@
 --[[
-    TINE HUB - BLOX FRUITS AUTO LEVEL (SEA 1, SEA 2 & SEA 3: LV 1-2800) [V44 NATIVE BACKUP SWING + MULTI-HIT + BRINGMOB VERIFIED + FISHMAN ENTRANCE TELEPORT + STATS + FRUIT WEAPON + RESET STAT]
+    TINE HUB - BLOX FRUITS AUTO LEVEL (SEA 1, SEA 2 & SEA 3: LV 1-2800) [V46 NATIVE BACKUP SWING + MULTI-HIT + BRINGMOB VERIFIED + FISHMAN ENTRANCE TELEPORT + STATS + FRUIT WEAPON + RESET STAT]
     Single File | Compact & Upload-Safe | < 25 Top-Level Locals | Pure ASCII | Force-Clean Old UI
     Global Anti-Stuck Watchdog (Lift + Speed Adapt + Safe Auto-Respawn) + Manual Unstuck Button
     Zero-Jitter TweenService + 60 FPS Smooth Combat-Lock | Multi-Layer FastAttack + M1 Backup
@@ -99,8 +99,8 @@ local Config = {
     NativeBackup = true,       -- swing native lewat controller/tool game sendiri (argumen & validasi asli) sebagai jaring pengaman Net
     NativeBackupGap = 0.30,    -- jeda swing native saat damage normal
     NativeMissGap = 0.15,      -- jeda swing native saat miss mode (target tak kena damage)
-    ExtraHitGap = 0.07,        -- hit terpisah ke mob non-target (1 remote per mob) dikirim tiap sekian detik
-    ExtraHitsPerTick = 3,      -- maks mob non-target per pengiriman
+    ExtraHitGap = 0.10,        -- hit terpisah ke mob non-target (1 remote per mob) dikirim tiap sekian detik
+    ExtraHitsPerTick = 2,      -- maks mob non-target per pengiriman
     ProbeTime = 2.0,           -- mob hasil tarikan (belum terbukti kena damage) dites sekian detik; tak ada damage = phantom -> dikembalikan
     ProbeNoBringSec = 8,       -- mob phantom tidak ditarik lagi selama ini
     PhantomFilterTime = 4.0,   -- setelah miss mode, mob phantom dikeluarkan dari payload hit selama ini
@@ -496,7 +496,7 @@ function UI.Build()
     header.Parent = main
     UI.Header = header
 
-    UI.TitleLabel = MakeLabel(header, UDim2.new(1, -30, 1, 0), UDim2.new(0, 6, 0, 0), "Tine Hub v44 (" .. UI.GetSeaBadgeText() .. ")", Colors.Text, 14, true)
+    UI.TitleLabel = MakeLabel(header, UDim2.new(1, -30, 1, 0), UDim2.new(0, 6, 0, 0), "Tine Hub v46 (" .. UI.GetSeaBadgeText() .. ")", Colors.Text, 14, true)
     UI.MinBtn = MakeBtn(header, UDim2.new(0, 24, 0, 24), UDim2.new(1, -24, 0, 0), "_", Colors.Btn)
     UI.MinBtn.BorderSizePixel = 0
 
@@ -2752,6 +2752,12 @@ function Core.EquipWeapon(char, hum)
             end
         end
     end
+    -- Mode Melee/Sword tapi yang kepegang buah: JANGAN lanjut menyerang (buah tidak bisa kena hit Net -> mob ketarik tapi 0 damage).
+    -- Kembalikan nil supaya status tampil "Equip <mode>!" dan kelihatan jelas.
+    if eq and Config.WeaponType ~= "Fruit" and Core.IsFruitTool(eq) then
+        pcall(function() hum:UnequipTools() end)
+        return nil
+    end
     return eq
 end
 
@@ -3074,6 +3080,7 @@ function Core.FireAttackOnce(char, root, weapon)
         for idx = 2, #trusted do extras[#extras + 1] = trusted[idx] end
     end
     if missMode then
+        extras = {}
         State.HitAltTick = not State.HitAltTick
         if State.HitAltTick and #sendHits > 1 then
             sendHits = { sendHits[1] }
@@ -4551,7 +4558,7 @@ if State.CurrentSea == 0 then
     end
 end
 
-UI.TitleLabel.Text = "Tine Hub v44 (" .. UI.GetSeaBadgeText() .. ")"
+UI.TitleLabel.Text = "Tine Hub v46 (" .. UI.GetSeaBadgeText() .. ")"
 UI.RefreshSwitchButtons()
 
 if State.CurrentSea == 0 then
@@ -4616,4 +4623,4 @@ task.spawn(function()
     end
 end)
 
-print(string.format("[TineHub] Auto Farm v44 NativeBackup loaded (Sea %d | PlaceId %d | %s)", State.CurrentSea, game.PlaceId, Config.WeaponType))
+print(string.format("[TineHub] Auto Farm v46 NativeBackup loaded (Sea %d | PlaceId %d | %s)", State.CurrentSea, game.PlaceId, Config.WeaponType))
