@@ -1,5 +1,5 @@
 --[[
-    TINE HUB - BLOX FRUITS AUTO LEVEL (SEA 1, SEA 2 & SEA 3: LV 1-2800) [V43 NATIVE BACKUP SWING + MULTI-HIT + BRINGMOB VERIFIED + FISHMAN ENTRANCE TELEPORT + STATS + FRUIT WEAPON + RESET STAT]
+    TINE HUB - BLOX FRUITS AUTO LEVEL (SEA 1, SEA 2 & SEA 3: LV 1-2800) [V44 NATIVE BACKUP SWING + MULTI-HIT + BRINGMOB VERIFIED + FISHMAN ENTRANCE TELEPORT + STATS + FRUIT WEAPON + RESET STAT]
     Single File | Compact & Upload-Safe | < 25 Top-Level Locals | Pure ASCII | Force-Clean Old UI
     Global Anti-Stuck Watchdog (Lift + Speed Adapt + Safe Auto-Respawn) + Manual Unstuck Button
     Zero-Jitter TweenService + 60 FPS Smooth Combat-Lock | Multi-Layer FastAttack + M1 Backup
@@ -99,10 +99,10 @@ local Config = {
     NativeBackup = true,       -- swing native lewat controller/tool game sendiri (argumen & validasi asli) sebagai jaring pengaman Net
     NativeBackupGap = 0.30,    -- jeda swing native saat damage normal
     NativeMissGap = 0.15,      -- jeda swing native saat miss mode (target tak kena damage)
-    ExtraHitGap = 0.10,        -- hit terpisah ke mob non-target (1 remote per mob) dikirim tiap sekian detik
-    ExtraHitsPerTick = 2,      -- maks mob non-target per pengiriman
-    ProbeTime = 1.2,           -- mob hasil tarikan (belum terbukti kena damage) dites sekian detik; tak ada damage = phantom -> dikembalikan
-    ProbeNoBringSec = 20,      -- mob phantom tidak ditarik lagi selama ini
+    ExtraHitGap = 0.07,        -- hit terpisah ke mob non-target (1 remote per mob) dikirim tiap sekian detik
+    ExtraHitsPerTick = 3,      -- maks mob non-target per pengiriman
+    ProbeTime = 2.0,           -- mob hasil tarikan (belum terbukti kena damage) dites sekian detik; tak ada damage = phantom -> dikembalikan
+    ProbeNoBringSec = 8,       -- mob phantom tidak ditarik lagi selama ini
     PhantomFilterTime = 4.0,   -- setelah miss mode, mob phantom dikeluarkan dari payload hit selama ini
     StuckBlacklistTime = 8.0,
 
@@ -115,7 +115,7 @@ local Config = {
     FastAttack = true,
     BringMob = true,
     BringMode = "FORCE",       -- FORCE (default): tarik SEMUA mob (abaikan ownership) | SMART: hanya mob milik client + mob dekat | tombol Bring di UI memutar mode
-    BringFarRetrySec = 40,     -- setelah bring jauh dimatikan (server menolak), coba aktifkan lagi setelah sekian detik
+    BringFarRetrySec = 12,     -- setelah bring jauh dimatikan (server menolak), coba aktifkan lagi setelah sekian detik
     BringNearForceRadius = 45, -- Mode SMART: mob non-owned dalam radius ini dari target tetap ditarik (risiko desync kecil)
     AutoHaki = true,
     AutoSea2 = true,           -- Sea 1 Lv 700 otomatis lanjut quest Sea 2
@@ -257,6 +257,7 @@ local State = {
     HitAltTick = false,
     BringOrigCF = setmetatable({}, { __mode = "k" }), -- [mob] = CFrame asli sebelum digeser client saat mob BUKAN milik kita (posisi server tidak ikut = phantom)
     PhantomRecoveries = 0,     -- berapa kali target phantom dipulihkan
+    TargetPhantomCount = 0,    -- khusus target utama phantom (pemicu kunci bring jauh); TIDAK ikut dihitung dari probe mob lain
     BringFarOk = true,         -- false = server menolak bring jarak jauh -> hanya mob dalam BringNearForceRadius yang ditarik
     BringFarRetryAt = 0,
     BringProven = setmetatable({}, { __mode = "k" }), -- [mob] = true: mob hasil tarikan yang TERBUKTI kena damage (posisi server ikut)
@@ -495,7 +496,7 @@ function UI.Build()
     header.Parent = main
     UI.Header = header
 
-    UI.TitleLabel = MakeLabel(header, UDim2.new(1, -30, 1, 0), UDim2.new(0, 6, 0, 0), "Tine Hub v43 (" .. UI.GetSeaBadgeText() .. ")", Colors.Text, 14, true)
+    UI.TitleLabel = MakeLabel(header, UDim2.new(1, -30, 1, 0), UDim2.new(0, 6, 0, 0), "Tine Hub v44 (" .. UI.GetSeaBadgeText() .. ")", Colors.Text, 14, true)
     UI.MinBtn = MakeBtn(header, UDim2.new(0, 24, 0, 24), UDim2.new(1, -24, 0, 0), "_", Colors.Btn)
     UI.MinBtn.BorderSizePixel = 0
 
@@ -1755,7 +1756,9 @@ function Core.TryRecoverPhantom(mob, mobRoot, noDmg, label)
     Core.RestorePhantomMob(mob)
     Core.ReleaseMobPhysics(mob, 12.0)
     State.PhantomRecoveries = State.PhantomRecoveries + 1
-    if State.BringFarOk and State.PhantomRecoveries >= 2 then
+    State.TargetPhantomCount = State.TargetPhantomCount + 1
+    -- Kunci bring jauh HANYA jika belum pernah ada mob tarikan yang terbukti kena damage (bukti tarikan jauh memang tidak jalan)
+    if State.BringFarOk and State.TargetPhantomCount >= 4 and State.ProvenCount == 0 then
         State.BringFarOk = false
         State.BringFarRetryAt = os.clock() + Config.BringFarRetrySec
         Core.RestoreAllPhantoms(mob)
@@ -1863,6 +1866,8 @@ function Core.BringNearbyMobs(mobName, targetPos)
     if (not State.BringFarOk) and os.clock() >= State.BringFarRetryAt then
         State.BringFarOk = true
         State.PhantomRecoveries = 0
+        State.TargetPhantomCount = 0
+        State.BadCount = 0
     end
     local enemies = workspace:FindFirstChild("Enemies")
     if not enemies then return end
@@ -2995,11 +3000,11 @@ function Core.ProbeMob(mob, now)
         State.NoBringMobs[mob] = now + Config.ProbeNoBringSec
         State.BadCount = State.BadCount + 1
         State.PhantomRecoveries = State.PhantomRecoveries + 1
-        if State.BringFarOk and State.BadCount >= 3 and State.ProvenCount == 0 then
+        if State.BringFarOk and State.BadCount >= 5 and State.ProvenCount == 0 then
             State.BringFarOk = false
-            State.BringFarRetryAt = now + 90
+            State.BringFarRetryAt = now + 20
             Core.RestoreAllPhantoms(nil)
-            warn("[TineHub] Mob hasil tarikan tidak kena damage (server tidak ikut posisi). Tarik jauh dimatikan 90 detik; semua mob dalam jangkauan tetap di-hit di posisi aslinya.")
+            warn("[TineHub] Mob hasil tarikan tidak kena damage (server tidak ikut posisi). Tarik jauh dimatikan 20 detik; semua mob dalam jangkauan tetap di-hit di posisi aslinya.")
         end
     end
 end
@@ -3065,7 +3070,9 @@ function Core.FireAttackOnce(char, root, weapon)
 
     local extras = {}
     for _, e in ipairs(probeList) do extras[#extras + 1] = e end
-    for idx = 2, #trusted do extras[#extras + 1] = trusted[idx] end
+    if #probeList == 0 then
+        for idx = 2, #trusted do extras[#extras + 1] = trusted[idx] end
+    end
     if missMode then
         State.HitAltTick = not State.HitAltTick
         if State.HitAltTick and #sendHits > 1 then
@@ -4445,6 +4452,8 @@ function UI.BindEvents()
         end
         State.BringFarOk = true
         State.PhantomRecoveries = 0
+        State.TargetPhantomCount = 0
+        State.BadCount = 0
         UI.RefreshSwitchButtons()
     end)
     UI.NextSeaBtn.MouseButton1Click:Connect(function()
@@ -4542,7 +4551,7 @@ if State.CurrentSea == 0 then
     end
 end
 
-UI.TitleLabel.Text = "Tine Hub v43 (" .. UI.GetSeaBadgeText() .. ")"
+UI.TitleLabel.Text = "Tine Hub v44 (" .. UI.GetSeaBadgeText() .. ")"
 UI.RefreshSwitchButtons()
 
 if State.CurrentSea == 0 then
@@ -4607,4 +4616,4 @@ task.spawn(function()
     end
 end)
 
-print(string.format("[TineHub] Auto Farm v43 NativeBackup loaded (Sea %d | PlaceId %d | %s)", State.CurrentSea, game.PlaceId, Config.WeaponType))
+print(string.format("[TineHub] Auto Farm v44 NativeBackup loaded (Sea %d | PlaceId %d | %s)", State.CurrentSea, game.PlaceId, Config.WeaponType))
